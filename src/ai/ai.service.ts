@@ -81,12 +81,13 @@ export class AiService {
       await this.record(options, generated, AiRequestStatus.SUCCESS);
       return generated;
     } catch (error) {
-      const failure = this.toAppException(error);
+      const failure = this.toAppException(error, provider, model);
       const code = (failure.getResponse() as { code: ErrorCode }).code;
-      // Status code only: provider error messages can echo parts of the key.
+      const { status, providerCode } = providerError(error);
+      // Status and machine code only: provider messages can echo the key.
       this.logger.warn(
         `AI ${options.feature} via ${provider}/${model} failed: ${code}` +
-          ` (provider status ${this.providerStatus(error) ?? 'n/a'})`,
+          ` (provider status ${status ?? 'n/a'}, code ${providerCode ?? 'n/a'})`,
       );
       await this.record(
         options,
@@ -135,14 +136,33 @@ export class AiService {
     }
   }
 
-  private toAppException(error: unknown): AppException {
+  private toAppException(
+    error: unknown,
+    provider: AiProvider,
+    model: string,
+  ): AppException {
     if (error instanceof AppException) return error;
-    const status = this.providerStatus(error);
+    const { status, providerCode } = providerError(error);
+    const details = {
+      ...(status ? { providerStatus: status } : {}),
+      ...(providerCode ? { providerCode } : {}),
+    };
     if (status === 401 || status === 403) {
       return new AppException(
         ERROR_CODES.AI_INVALID_API_KEY,
         HttpStatus.BAD_REQUEST,
         'The provider rejected the API key',
+        details,
+      );
+    }
+    if (status === 404) {
+      // Retired model, a typo in the user's model id, or one the key's
+      // account has no access to: the fix is another model either way.
+      return new AppException(
+        ERROR_CODES.AI_MODEL_NOT_FOUND,
+        HttpStatus.BAD_REQUEST,
+        'The provider has no such model for this key',
+        { provider, model, ...details },
       );
     }
     if (status === 429) {
@@ -150,19 +170,45 @@ export class AiService {
         ERROR_CODES.AI_RATE_LIMITED,
         HttpStatus.TOO_MANY_REQUESTS,
         'The provider is rate limiting this key',
+        details,
       );
     }
     return new AppException(
       ERROR_CODES.AI_PROVIDER_ERROR,
       HttpStatus.BAD_GATEWAY,
       'The AI provider could not answer',
-      status ? { providerStatus: status } : undefined,
+      Object.keys(details).length ? details : undefined,
       { cause: error },
     );
   }
+}
 
-  private providerStatus(error: unknown): number | undefined {
-    const inner = RetryError.isInstance(error) ? error.lastError : error;
-    return APICallError.isInstance(inner) ? inner.statusCode : undefined;
+/**
+ * HTTP status and the provider's machine-readable error code, e.g. OpenAI
+ * `error.code` "model_not_found", Anthropic `error.type` "not_found_error",
+ * Google `error.status` "NOT_FOUND". Never the message: it can echo the key.
+ */
+export function providerError(error: unknown): {
+  status?: number;
+  providerCode?: string;
+} {
+  const inner = RetryError.isInstance(error) ? error.lastError : error;
+  if (!APICallError.isInstance(inner)) return {};
+  let providerCode: string | undefined;
+  try {
+    const body = JSON.parse(inner.responseBody ?? '') as {
+      error?: { code?: unknown; type?: unknown; status?: unknown };
+    };
+    const candidate = [
+      body.error?.code,
+      body.error?.type,
+      body.error?.status,
+    ].find((v) => typeof v === 'string');
+    if (typeof candidate === 'string' && /^[\w.-]{1,64}$/.test(candidate)) {
+      providerCode = candidate;
+    }
+  } catch {
+    // Not JSON (e.g. an HTML error page): status only.
   }
+  return { status: inner.statusCode, providerCode };
 }

@@ -19,7 +19,8 @@ export const BYOK_PROVIDER_ENUM = Object.fromEntries(
 // pick another model per key (AiProviderKey.model).
 export const DEFAULT_MODELS: Record<ByokProvider, string> = {
   ANTHROPIC: 'claude-haiku-5-5',
-  OPENAI: 'gpt-5-mini',
+  // gpt-5-mini was shut down in the API on 2026-12-11.
+  OPENAI: 'gpt-5.4-mini',
   GOOGLE: 'gemini-3.8-flash',
 };
 
@@ -35,13 +36,14 @@ interface ModelPrice {
 // Prices change: update this table when a provider changes them. A model
 // that is missing here is still usable, its requests just get costUsd null.
 // Sources (2026-12): platform.claude.com/docs/en/about-claude/pricing;
-// OpenAI and Google from their pricing pages as reported by aggregators;
-// Gemini 3.8 Flash at the standard price that applies from 2027-01-01.
+// developers.openai.com/api/docs/pricing; Gemini as reported by aggregators,
+// at the standard price that applies from 2027-01-01.
 const MODEL_PRICES: Record<string, ModelPrice> = {
   'claude-haiku-5-5': { inputPerMTok: '0.10', outputPerMTok: '0.50' },
   'claude-sonnet-5-5': { inputPerMTok: '2', outputPerMTok: '10' },
   'claude-opus-5-5': { inputPerMTok: '4', outputPerMTok: '20' },
-  'gpt-5-mini': { inputPerMTok: '0.25', outputPerMTok: '2' },
+  'gpt-5.4-mini': { inputPerMTok: '0.75', outputPerMTok: '4.50' },
+  'gpt-6.1-terra': { inputPerMTok: '1', outputPerMTok: '5' },
   'gemini-3.8-flash': { inputPerMTok: '1.50', outputPerMTok: '7.50' },
 };
 
