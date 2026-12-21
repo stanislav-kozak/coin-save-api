@@ -29,6 +29,7 @@ model User {
   createdRecurring RecurringTransaction[]
   aiProviderKeys   AiProviderKey[]
   aiRequests       AiRequest[]
+  aiConversations  AiConversation[]
 }
 
 model AuthAccount {
@@ -98,13 +99,14 @@ model Space {
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
-  memberships Membership[]
-  wallets     Wallet[]
-  categories  Category[]
-  expenses    Expense[]
-  recurring   RecurringTransaction[]
-  invitations Invitation[]
-  aiRequests  AiRequest[]
+  memberships     Membership[]
+  wallets         Wallet[]
+  categories      Category[]
+  expenses        Expense[]
+  recurring       RecurringTransaction[]
+  invitations     Invitation[]
+  aiRequests      AiRequest[]
+  aiConversations AiConversation[]
 }
 
 model Membership {
@@ -176,6 +178,7 @@ model Category {
 
   expenses  Expense[]
   recurring RecurringTransaction[]
+  aiActions AiAction[]
 
   @@unique([spaceId, name])
   @@index([spaceId])
@@ -349,4 +352,73 @@ model AiRequest {
 
   @@index([userId, createdAt])
   @@index([spaceId, createdAt])
+}
+
+// AI budget advisor: a chat per user and space. Unlike AiRequest, it keeps
+// the text: follow-up questions need the history. Only its author sees it.
+model AiConversation {
+  id         String   @id @default(cuid())
+  spaceId    String
+  space      Space    @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // The analysed period, YYYY-MM-DD in timeZone; follow-ups reuse it.
+  periodFrom String
+  periodTo   String
+  timeZone   String
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  messages AiMessage[]
+
+  @@index([spaceId, userId, updatedAt])
+}
+
+enum AiMessageRole {
+  USER
+  ASSISTANT
+}
+
+model AiMessage {
+  id             String         @id @default(cuid())
+  conversationId String
+  conversation   AiConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  role           AiMessageRole
+  content        String
+  createdAt      DateTime       @default(now())
+
+  actions AiAction[]
+
+  @@index([conversationId, createdAt])
+}
+
+enum AiActionType {
+  SET_LIMIT
+  SPLIT_CATEGORY
+}
+
+enum AiActionStatus {
+  PENDING
+  APPLIED
+}
+
+// A change the advisor proposed, applied by the user with one click.
+model AiAction {
+  id           String         @id @default(cuid())
+  messageId    String
+  message      AiMessage      @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  type         AiActionType
+  categoryId   String?
+  category     Category?      @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  // SET_LIMIT: { monthlyLimit, currency, previousLimit }
+  // SPLIT_CATEGORY: { currency, categories: [{ name, monthlyLimit }] }
+  payload      Json
+  // The category name when proposed, so the button reads right later.
+  categoryName String
+  reason       String
+  status       AiActionStatus @default(PENDING)
+  appliedAt    DateTime?
+  createdAt    DateTime       @default(now())
+
+  @@index([messageId])
 }

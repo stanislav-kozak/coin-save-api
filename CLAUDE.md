@@ -77,6 +77,12 @@
   (модель, токени, `costUsd`, час; без тексту промпту/відповіді). Ціни моделей —
   `src/ai/ai-providers.ts`. У тестах `AiModelFactory` підміняється на `MockLanguageModelV4`
   (`test/helpers/ai-model-mock.ts`).
+  AI-радник (`ai-advisor.*`, `/api/spaces/:id/ai/conversations`): чат по бюджету зі стрімінгом SSE
+  (`AiService.stream`), модель бачить лише агрегати (`ai-advisor-context.ts`: учасники, країна
+  `Space.country` або з валюти, доходи/витрати, середні за 3 місяці по категоріях, регулярні платежі) і
+  пропонує зміни інструментами `suggest_limit`/`suggest_split` → `AiAction`, які користувач застосовує
+  кнопкою (`.../actions/:id/apply`). Історія розмов (`AiConversation`/`AiMessage`) зберігає текст —
+  на відміну від `AiRequest`. `POST .../ai/insights` — deprecated.
 - Глобально: префікс `/api`, `ValidationPipe({ whitelist, transform })`, `AppExceptionFilter`,
   `ThrottlerGuard` (100 запитів/хв). Коди помилок — `src/common/constants/error-codes.ts`.
 - Валюти: frankfurter (ECB) + другий провайдер для `UAH`/`RUB` — whitelist у
