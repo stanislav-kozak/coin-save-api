@@ -79,6 +79,11 @@ variables → Actions); рекомендуємо тримати все в `produ
 | Variable | `MAIL_FROM` | ні | `CoinSave <noreply@coinsavekeeper.com>`. Домен має бути підтверджений у Resend. Без цієї змінної пошта йде з `onboarding@resend.dev` і доходить лише власнику акаунта Resend |
 | Variable | `CORS_ORIGIN` | ні | `https://app.coinsavekeeper.com` |
 | Variable | `NODE_ENV` | ні | В образі вже стоїть `production`, задавати не треба |
+| Secret | `AI_KEYS_ENCRYPTION_KEY` | ні** | Шифрує AI-ключі користувачів: `openssl rand -base64 32`. **Не змінювати**: збережені ключі стануть нечитабельними |
+| Variable | `OLLAMA_BASE_URL` | ні | `http://ollama:11434` вмикає безкоштовну локальну модель (сервіс `ollama`); без неї сервіс не запускається. Потрібно ≥ 8 ГБ RAM на VPS |
+| Variable | `OLLAMA_MODEL` | ні | Модель Ollama, за замовчуванням `gemma3:1b` |
+
+\*\* Без нього збереження AI-ключа і виклики з ним повертають 500; решта застосунку працює.
 
 Якщо бракує обов'язкового значення, деплой зупиняється **до** будь-яких
 змін на VPS. Помилка в Actions назве лише змінні, яких бракує (значення
@@ -202,6 +207,29 @@ cd <VPS_APP_DIR>
    → Actions → CI/CD → Run workflow.
 5. Перевірити застосунок. Neon не видаляти 1–2 тижні: це запасний варіант
    (повернення: старий `DATABASE_URL` → Run workflow).
+
+## AI: локальна модель (Ollama) — опційна
+
+Вимкнена за замовчуванням. Сервіс `ollama` у `docker-compose.prod.yml` має
+профіль `ai`, і `deploy.sh` запускає його лише тоді, коли в `.env` задано
+`OLLAMA_BASE_URL`. Без неї AI працює тільки з ключами користувачів (BYOK),
+а запит без ключа повертає `AI_PROVIDER_NOT_CONFIGURED`.
+
+Увімкнути (VPS з ≥ 8 ГБ RAM: модель займає до ~1.5 ГБ під час відповіді):
+Variable `OLLAMA_BASE_URL` = `http://ollama:11434` → Actions → CI/CD → Run
+workflow. При першому старті завантажується образ і `OLLAMA_MODEL` (~1 ГБ
+для `gemma3:1b`) у volume `ollama-models`; доти виклики через неї повертають
+`AI_PROVIDER_ERROR`. Ліміти: `mem_limit: 2g`, `cpus: 2`.
+
+Вимкнути: видалити `OLLAMA_BASE_URL` → Run workflow; наступний деплой API
+зупинить і видалить контейнер (модель лишиться у volume).
+
+Перевірка на VPS (лише коли увімкнено):
+
+```sh
+docker compose -f docker-compose.prod.yml --profile ai logs --tail 20 ollama
+docker compose -f docker-compose.prod.yml --profile ai exec ollama ollama list
+```
 
 ## Фронтенд (репо coin-save-app)
 

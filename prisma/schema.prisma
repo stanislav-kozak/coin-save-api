@@ -27,6 +27,8 @@ model User {
   refreshTokens    RefreshToken[]
   createdExpenses  Expense[]
   createdRecurring RecurringTransaction[]
+  aiProviderKeys   AiProviderKey[]
+  aiRequests       AiRequest[]
 }
 
 model AuthAccount {
@@ -99,6 +101,7 @@ model Space {
   expenses    Expense[]
   recurring   RecurringTransaction[]
   invitations Invitation[]
+  aiRequests  AiRequest[]
 }
 
 model Membership {
@@ -289,4 +292,58 @@ model ExchangeRate {
 
   @@unique([date, fromCurrency, toCurrency])
   @@index([date])
+}
+
+// ── AI ───────────────────────────────────────────────────────────
+
+enum AiProvider {
+  OPENAI
+  ANTHROPIC
+  GOOGLE
+  OLLAMA // self-hosted, free; needs no key
+}
+
+// A user's own (BYOK) provider key: requests made with it are billed to the
+// user's provider account. Stored AES-256-GCM encrypted, never returned.
+model AiProviderKey {
+  id           String     @id @default(cuid())
+  userId       String
+  user         User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  provider     AiProvider
+  encryptedKey String // "v1:<iv>:<tag>:<ciphertext>", base64 parts
+  keyHint      String // last 4 characters, so the user can tell keys apart
+  model        String? // overrides the provider's default model
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  @@unique([userId, provider])
+}
+
+enum AiRequestStatus {
+  SUCCESS
+  ERROR
+}
+
+// One row per model call, successful or not. Holds no prompt or answer text.
+model AiRequest {
+  id           String          @id @default(cuid())
+  userId       String
+  user         User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  spaceId      String?
+  space        Space?          @relation(fields: [spaceId], references: [id], onDelete: SetNull)
+  feature      String // "test" | "insights"
+  provider     AiProvider
+  model        String
+  inputTokens  Int?
+  outputTokens Int?
+  // Sub-cent amounts (e.g. 0.00004 USD), hence more scale than money columns.
+  // null when the model's price is unknown.
+  costUsd      Decimal?        @db.Decimal(19, 8)
+  durationMs   Int
+  status       AiRequestStatus
+  errorCode    String?
+  createdAt    DateTime        @default(now())
+
+  @@index([userId, createdAt])
+  @@index([spaceId, createdAt])
 }

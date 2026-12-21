@@ -8,5 +8,6 @@ import { CurrenciesModule } from '../currencies/currencies.module';
   imports: [PrismaModule, CurrenciesModule],
   controllers: [AnalyticsController],
   providers: [AnalyticsService],
+  exports: [AnalyticsService],
 })
 export class AnalyticsModule {}

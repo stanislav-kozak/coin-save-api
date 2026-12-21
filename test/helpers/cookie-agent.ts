@@ -22,7 +22,7 @@ function cookieAppliesToPath(cookiePath: string, requestPath: string): boolean {
   return cookiePath.endsWith('/') || requestPath[cookiePath.length] === '/';
 }
 
-export type CookieAgentMethod = 'post' | 'get' | 'patch' | 'delete';
+export type CookieAgentMethod = 'post' | 'get' | 'put' | 'patch' | 'delete';
 
 export function createCookieAgent(
   app: INestApplication,
@@ -76,6 +76,7 @@ export function createCookieAgent(
   return {
     post: build('post'),
     get: build('get'),
+    put: build('put'),
     patch: build('patch'),
     delete: build('delete'),
   };
