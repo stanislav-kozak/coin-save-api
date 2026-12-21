@@ -69,6 +69,14 @@
   recurring, analytics (+ CSV), currencies
   (`GET /api/currencies/rate`), notifications, events (Socket.IO, авторизація з httpOnly access-cookie),
   health (`GET /api/health`), mail (MJML-шаблони `en`/`uk`, plain-text частини).
+- AI (`src/ai`, Vercel AI SDK `ai` v7 — лише ESM, працює через `require(esm)` Node 24):
+  BYOK — ключі OpenAI/Anthropic/Google належать користувачу (`AiProviderKey`, AES-256-GCM,
+  `AI_KEYS_ENCRYPTION_KEY`), без ключа — безкоштовна Ollama (`OLLAMA_BASE_URL`; на VPS опційна, compose-профіль `ai`,
+  зараз вимкнена — замало RAM).
+  Кожен виклик моделі — через `AiService.generate`, який пише рядок у `AiRequest`
+  (модель, токени, `costUsd`, час; без тексту промпту/відповіді). Ціни моделей —
+  `src/ai/ai-providers.ts`. У тестах `AiModelFactory` підміняється на `MockLanguageModelV4`
+  (`test/helpers/ai-model-mock.ts`).
 - Глобально: префікс `/api`, `ValidationPipe({ whitelist, transform })`, `AppExceptionFilter`,
   `ThrottlerGuard` (100 запитів/хв). Коди помилок — `src/common/constants/error-codes.ts`.
 - Валюти: frankfurter (ECB) + другий провайдер для `UAH`/`RUB` — whitelist у

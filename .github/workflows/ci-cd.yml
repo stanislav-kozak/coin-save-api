@@ -138,6 +138,9 @@ jobs:
           FRONTEND_URL: ${{ vars.FRONTEND_URL || secrets.FRONTEND_URL }}
           CORS_ORIGIN: ${{ vars.CORS_ORIGIN || secrets.CORS_ORIGIN }}
           SENTRY_DSN_BACKEND: ${{ vars.SENTRY_DSN_BACKEND || secrets.SENTRY_DSN_BACKEND }}
+          AI_KEYS_ENCRYPTION_KEY: ${{ vars.AI_KEYS_ENCRYPTION_KEY || secrets.AI_KEYS_ENCRYPTION_KEY }}
+          OLLAMA_BASE_URL: ${{ vars.OLLAMA_BASE_URL || secrets.OLLAMA_BASE_URL }}
+          OLLAMA_MODEL: ${{ vars.OLLAMA_MODEL || secrets.OLLAMA_MODEL }}
           NODE_ENV: ${{ vars.NODE_ENV || secrets.NODE_ENV }}
         # Explicit `shell: bash` enables pipefail, and the script writes to a
         # file first, so a missing setting fails this step instead of

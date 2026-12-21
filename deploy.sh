@@ -12,6 +12,16 @@ SERVICE="${1:-}"
 TAG="${2:-main}"
 COMPOSE="docker compose -f docker-compose.prod.yml"
 
+# The local AI model (`ollama`, compose profile `ai`) runs only when .env
+# (rendered by CI from GitHub settings) sets OLLAMA_BASE_URL. Exported for
+# every compose call, so --remove-orphans below never removes it by mistake.
+if grep -qE '^OLLAMA_BASE_URL=.+' .env 2>/dev/null; then
+  export COMPOSE_PROFILES=ai
+  AI_ENABLED=1
+else
+  AI_ENABLED=
+fi
+
 case "$SERVICE" in
   api)
     export API_IMAGE_TAG="$TAG"
@@ -43,6 +53,13 @@ if [ "$SERVICE" = api ]; then
   # starts; a no-op when they're already running unchanged.
   echo "==> Ensuring the database is up"
   $COMPOSE up -d --no-build db db-backup
+  if [ -n "$AI_ENABLED" ]; then
+    echo "==> Ensuring the local AI model is up"
+    $COMPOSE up -d --no-build ollama
+  else
+    # Switched off (or never on): free its memory. No-op without a container.
+    $COMPOSE --profile ai rm -sf ollama >/dev/null 2>&1 || true
+  fi
   for i in $(seq 1 30); do
     if $COMPOSE exec -T db pg_isready -U coinsave -d coinsave >/dev/null 2>&1; then
       break

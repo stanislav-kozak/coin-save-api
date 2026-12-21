@@ -80,7 +80,7 @@ describe('MailService', () => {
         expect(mail.html).toContain(`lang="${locale}"`);
         expect(mail.html).toContain('color-scheme');
         // The CTA button and the plain link under it.
-        const hrefs = mail.html.match(/href=["']([^"']*)["']/g) ?? [];
+        const hrefs: string[] = mail.html.match(/href=["']([^"']*)["']/g) ?? [];
         expect(
           hrefs.filter((h) => h.includes(url)).length,
         ).toBeGreaterThanOrEqual(2);

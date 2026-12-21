@@ -16,5 +16,22 @@ services:
       timeout: 5s
       retries: 10
 
+  # Optional local model for the AI features (~1 GB download on first start):
+  #   docker compose --profile ai up -d
+  # then OLLAMA_BASE_URL=http://localhost:11434 in .env.
+  ollama:
+    profiles: ['ai']
+    image: ollama/ollama:0.40.25
+    restart: unless-stopped
+    entrypoint: ['/bin/sh', '/scripts/entrypoint.sh']
+    environment:
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-gemma3:1b}
+    ports:
+      - '11434:11434'
+    volumes:
+      - ./scripts/ollama:/scripts:ro
+      - ollama-models:/root/.ollama
+
 volumes:
   postgres-data:
+  ollama-models:
