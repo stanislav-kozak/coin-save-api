@@ -103,6 +103,7 @@ export class AiController {
     'VALIDATION_ERROR',
     'AI_PROVIDER_NOT_CONFIGURED',
     'AI_INVALID_API_KEY',
+    'AI_MODEL_NOT_FOUND',
   )
   @ApiErrorResponse(HttpStatus.TOO_MANY_REQUESTS, 'AI_RATE_LIMITED')
   @ApiErrorResponse(HttpStatus.BAD_GATEWAY, 'AI_PROVIDER_ERROR')

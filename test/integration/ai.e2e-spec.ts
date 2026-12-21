@@ -180,6 +180,20 @@ describe('AI (integration)', () => {
       apiKey,
     });
 
+    // A model the provider does not have (e.g. retired).
+    nextModel = mockModelFailing(404, {
+      error: { message: 'The model does not exist', code: 'model_not_found' },
+    });
+    const missing = await agent.post('/api/ai/test').send({}).expect(400);
+    expect(missing.body).toMatchObject({
+      code: 'AI_MODEL_NOT_FOUND',
+      details: {
+        provider: 'ANTHROPIC',
+        model: 'claude-haiku-5-5',
+        providerCode: 'model_not_found',
+      },
+    });
+
     // A key the provider rejects.
     nextModel = mockModelFailing(401);
     const rejected = await agent.post('/api/ai/test').send({}).expect(400);
@@ -198,6 +212,7 @@ describe('AI (integration)', () => {
       ]),
     ).toEqual([
       ['test', 'SUCCESS', null, '0.0002'],
+      ['test', 'ERROR', 'AI_MODEL_NOT_FOUND', undefined],
       ['test', 'ERROR', 'AI_INVALID_API_KEY', undefined],
     ]);
 

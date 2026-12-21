@@ -29,8 +29,14 @@ export function mockModelAnswering(
   });
 }
 
-/** A model whose provider answers with an HTTP error, e.g. 401 for a bad key. */
-export function mockModelFailing(statusCode: number): MockLanguageModelV4 {
+/**
+ * A model whose provider answers with an HTTP error, e.g. 401 for a bad key,
+ * optionally with the provider's JSON error body.
+ */
+export function mockModelFailing(
+  statusCode: number,
+  responseBody?: unknown,
+): MockLanguageModelV4 {
   return new MockLanguageModelV4({
     doGenerate: () =>
       Promise.reject(
@@ -39,6 +45,10 @@ export function mockModelFailing(statusCode: number): MockLanguageModelV4 {
           url: 'https://provider.test/v1',
           requestBodyValues: {},
           statusCode,
+          responseBody:
+            responseBody === undefined
+              ? undefined
+              : JSON.stringify(responseBody),
           isRetryable: false,
         }),
       ),

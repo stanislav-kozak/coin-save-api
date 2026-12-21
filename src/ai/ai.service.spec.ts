@@ -106,6 +106,54 @@ describe('AiService', () => {
     },
   );
 
+  it.each([
+    [
+      'OpenAI',
+      { error: { message: 'gone sk-abc', code: 'model_not_found' } },
+      'model_not_found',
+    ],
+    [
+      'Anthropic',
+      { type: 'error', error: { type: 'not_found_error', message: 'x' } },
+      'not_found_error',
+    ],
+    ['Google', { error: { code: 404, status: 'NOT_FOUND' } }, 'NOT_FOUND'],
+  ])(
+    'turns a %s 404 into AI_MODEL_NOT_FOUND with its machine code only',
+    async (_, body, providerCode) => {
+      const { service } = buildService(mockModelFailing(404, body));
+
+      const error = (await service
+        .generate(options)
+        .catch((e: unknown) => e)) as AppException;
+
+      expect(codeOf(error)).toBe('AI_MODEL_NOT_FOUND');
+      expect(error.getStatus()).toBe(400);
+      expect(error.getResponse()).toMatchObject({
+        details: {
+          provider: 'ANTHROPIC',
+          model: 'claude-haiku-5-5',
+          providerStatus: 404,
+          providerCode,
+        },
+      });
+      expect(JSON.stringify(error.getResponse())).not.toContain('sk-abc');
+    },
+  );
+
+  it('ignores a provider error body that is not JSON', async () => {
+    const { service } = buildService(mockModelFailing(502));
+
+    const error = (await service
+      .generate(options)
+      .catch((e: unknown) => e)) as AppException;
+
+    expect(codeOf(error)).toBe('AI_PROVIDER_ERROR');
+    expect(error.getResponse()).toMatchObject({
+      details: { providerStatus: 502 },
+    });
+  });
+
   it('still answers when recording the call fails', async () => {
     const { service } = buildService(
       mockModelAnswering('ok'),

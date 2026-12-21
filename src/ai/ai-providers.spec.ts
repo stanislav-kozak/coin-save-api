@@ -15,10 +15,10 @@ describe('computeCostUsd', () => {
   });
 
   it('keeps sub-cent precision to 8 decimal places', () => {
-    const cost = computeCostUsd(AiProvider.OPENAI, 'gpt-5-mini', 7, 3);
+    const cost = computeCostUsd(AiProvider.OPENAI, 'gpt-5.4-mini', 7, 3);
 
-    // 0.25 * 7 / 1e6 + 2 * 3 / 1e6 = 0.00000775
-    expect(cost?.toString()).toBe('0.00000775');
+    // 0.75 * 7 / 1e6 + 4.5 * 3 / 1e6 = 0.00001875
+    expect(cost?.toString()).toBe('0.00001875');
   });
 
   it('is free for the self-hosted model', () => {
