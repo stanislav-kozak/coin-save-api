@@ -21,9 +21,9 @@ app.coinsavekeeper.com {
 
 # The bare domain and www only redirect to the app (one canonical host for
 # search engines). Permanent, so Google merges them; "/" goes straight to the
-# /en landing to skip the app's own redirect, other paths keep path and query.
+# /en landing to skip the app's own redirect; path and query are kept.
 # Caddy gets their certificates once their DNS A records point at this VPS.
 coinsavekeeper.com, www.coinsavekeeper.com {
-	redir / https://app.coinsavekeeper.com/en permanent
+	redir / https://app.coinsavekeeper.com/en{?query} permanent
 	redir https://app.coinsavekeeper.com{uri} permanent
 }
