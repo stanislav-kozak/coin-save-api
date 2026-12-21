@@ -1,14 +1,22 @@
 import { HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { AiProvider, AiRequestStatus, Prisma } from '@prisma/client';
-import { APICallError, RetryError, generateText } from 'ai';
+import {
+  APICallError,
+  RetryError,
+  generateText,
+  isStepCount,
+  streamText,
+  type ModelMessage,
+  type ToolSet,
+} from 'ai';
 import { PrismaService } from '../prisma/prisma.service';
 import { AppException } from '../common/exceptions/app.exception';
 import { ERROR_CODES, ErrorCode } from '../common/constants/error-codes';
 import { AiKeysService } from './ai-keys.service';
-import { AiModelFactory } from './ai-model.factory';
+import { AiModelFactory, type ModelCredentials } from './ai-model.factory';
 import { computeCostUsd } from './ai-providers';
 
-export type AiFeature = 'test' | 'insights';
+export type AiFeature = 'test' | 'insights' | 'advisor';
 
 export interface AiGenerateOptions {
   userId: string;
@@ -30,8 +38,26 @@ export interface AiGenerateResult {
   durationMs: number;
 }
 
+export interface AiStreamOptions {
+  userId: string;
+  spaceId?: string;
+  feature: AiFeature;
+  credentials: ModelCredentials;
+  instructions: string;
+  messages: ModelMessage[];
+  /** Tools the model may call; their execute() runs during the stream. */
+  tools?: ToolSet;
+  maxOutputTokens: number;
+  abortSignal?: AbortSignal;
+  onText: (delta: string) => void;
+}
+
 // A small model on the VPS CPU is far slower than a hosted API.
 const TIMEOUT_MS = { hosted: 30_000, ollama: 90_000 };
+// A streamed answer may take several steps (text, tool calls, more text).
+const STREAM_TIMEOUT_MS = { hosted: 90_000, ollama: 180_000 };
+// Text, tool calls, then the closing text: room for one more round.
+const MAX_STREAM_STEPS = 4;
 
 /**
  * Every AI feature calls models through here: it picks the caller's
@@ -81,33 +107,98 @@ export class AiService {
       await this.record(options, generated, AiRequestStatus.SUCCESS);
       return generated;
     } catch (error) {
-      const failure = this.toAppException(error, provider, model);
-      const code = (failure.getResponse() as { code: ErrorCode }).code;
-      const { status, providerCode } = providerError(error);
-      // Status and machine code only: provider messages can echo the key.
-      this.logger.warn(
-        `AI ${options.feature} via ${provider}/${model} failed: ${code}` +
-          ` (provider status ${status ?? 'n/a'}, code ${providerCode ?? 'n/a'})`,
-      );
-      await this.record(
-        options,
-        {
-          provider,
-          model,
-          inputTokens: null,
-          outputTokens: null,
-          costUsd: null,
-          durationMs: Date.now() - started,
-        },
-        AiRequestStatus.ERROR,
-        code,
-      );
-      throw failure;
+      throw await this.fail(options, error, provider, model, started);
     }
   }
 
+  /**
+   * Streams an answer: text deltas go to onText as they arrive, tool calls
+   * run their execute(). Recorded in AiRequest like generate(). The caller
+   * resolves the credentials first, so a missing key fails before any
+   * response is streamed.
+   */
+  async stream(options: AiStreamOptions): Promise<AiGenerateResult> {
+    const { provider, model } = options.credentials;
+    const started = Date.now();
+    const isOllama = provider === AiProvider.OLLAMA;
+    let text = '';
+
+    try {
+      const result = streamText({
+        model: this.models.create(options.credentials),
+        instructions: options.instructions,
+        messages: options.messages,
+        tools: options.tools,
+        stopWhen: isStepCount(MAX_STREAM_STEPS),
+        maxOutputTokens: options.maxOutputTokens,
+        maxRetries: 1,
+        timeout: isOllama ? STREAM_TIMEOUT_MS.ollama : STREAM_TIMEOUT_MS.hosted,
+        abortSignal: options.abortSignal,
+        // Errors arrive as stream parts and are handled below; the default
+        // handler would log provider messages, which can echo the key.
+        onError: () => undefined,
+      });
+      for await (const part of result.fullStream) {
+        if (part.type === 'text-delta') {
+          text += part.text;
+          options.onText(part.text);
+        } else if (part.type === 'error') {
+          throw part.error;
+        } else if (part.type === 'tool-error') {
+          // A tool's execute() threw: a bug on our side, not the model's.
+          throw part.error;
+        }
+      }
+      const { inputTokens, outputTokens } = await result.totalUsage;
+      const generated: AiGenerateResult = {
+        text: text.trim(),
+        provider,
+        model,
+        inputTokens: inputTokens ?? null,
+        outputTokens: outputTokens ?? null,
+        costUsd: computeCostUsd(provider, model, inputTokens, outputTokens),
+        durationMs: Date.now() - started,
+      };
+      await this.record(options, generated, AiRequestStatus.SUCCESS);
+      return generated;
+    } catch (error) {
+      throw await this.fail(options, error, provider, model, started);
+    }
+  }
+
+  private async fail(
+    options: Pick<AiGenerateOptions, 'userId' | 'spaceId' | 'feature'>,
+    error: unknown,
+    provider: AiProvider,
+    model: string,
+    started: number,
+  ): Promise<AppException> {
+    const failure = this.toAppException(error, provider, model);
+    const code = (failure.getResponse() as { code: ErrorCode }).code;
+    const { status, providerCode } = providerError(error);
+    // Status and machine code only: provider messages can echo the key.
+    this.logger.warn(
+      `AI ${options.feature} via ${provider}/${model} failed: ${code}` +
+        ` (provider status ${status ?? 'n/a'}, code ${providerCode ?? 'n/a'})`,
+    );
+    await this.record(
+      options,
+      {
+        provider,
+        model,
+        inputTokens: null,
+        outputTokens: null,
+        costUsd: null,
+        durationMs: Date.now() - started,
+      },
+      AiRequestStatus.ERROR,
+      code,
+    );
+    return failure;
+  }
+
   private async record(
-    options: AiGenerateOptions,
+    options: Pick<AiGenerateOptions, 'userId' | 'spaceId' | 'feature'>,
     result: Omit<AiGenerateResult, 'text'>,
     status: AiRequestStatus,
     errorCode?: ErrorCode,

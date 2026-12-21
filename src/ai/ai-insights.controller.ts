@@ -7,7 +7,7 @@ import {
   Post,
   UseGuards,
 } from '@nestjs/common';
-import { ApiOkResponse } from '@nestjs/swagger';
+import { ApiOkResponse, ApiOperation } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { SpaceMemberGuard } from '../common/guards/space-member.guard';
@@ -31,6 +31,11 @@ export class AiInsightsController {
   // A short commentary on the period's spending, in the caller's language,
   // paid with the caller's own key (or the free local model).
   @Post('insights')
+  @ApiOperation({
+    deprecated: true,
+    description:
+      'Superseded by the advisor chat (POST /spaces/{spaceId}/ai/conversations); kept until the frontend moves.',
+  })
   @HttpCode(HttpStatus.OK)
   @Throttle(AI_CALL_THROTTLE)
   @ApiErrorResponse(
