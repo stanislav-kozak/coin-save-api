@@ -457,6 +457,38 @@ describe('SpacesService', () => {
       });
     });
 
+    it('sets the country in the same statement as a currency change', async () => {
+      const { service, $queryRaw } = buildService({
+        currency: { getRates: vi.fn().mockResolvedValue([]) },
+        prisma: {
+          space: {
+            findUnique: vi
+              .fn()
+              .mockResolvedValue({ id: 's1', primaryCurrency: 'EUR' }),
+          },
+          expense: { findMany: vi.fn().mockResolvedValue([]) },
+          category: { findMany: vi.fn().mockResolvedValue([]) },
+        },
+      });
+      $queryRaw.mockResolvedValue([{ id: 's1', country: 'UA' }]);
+
+      await service.updateSpace('s1', {
+        primaryCurrency: 'UAH',
+        country: 'UA',
+      });
+
+      const statement = $queryRaw.mock.calls[0] as unknown[];
+      const values = statement
+        .slice(1)
+        .flatMap((part) =>
+          part && typeof part === 'object' && 'values' in part
+            ? (part as { values: unknown[] }).values
+            : [part],
+        );
+      expect((statement[0] as string[]).join('?')).toContain('"country" = ?');
+      expect(values).toEqual(['UAH', null, 'UA', 's1']);
+    });
+
     it('changes nothing when a rate cannot be obtained', async () => {
       const unavailable = new AppException(
         ERROR_CODES.CURRENCY_API_UNAVAILABLE,

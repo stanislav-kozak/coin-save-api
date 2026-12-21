@@ -18,6 +18,14 @@ export class SpaceResponseDto {
   @ApiProperty()
   primaryCurrency!: string;
 
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    example: 'UA',
+    description: 'ISO 3166-1 alpha-2, null when not set',
+  })
+  country!: string | null;
+
   @ApiDateTimeProperty()
   createdAt!: string;
 
@@ -37,6 +45,14 @@ export class SpaceWithRoleResponseDto {
 
   @ApiProperty()
   primaryCurrency!: string;
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    example: 'UA',
+    description: 'ISO 3166-1 alpha-2, null when not set',
+  })
+  country!: string | null;
 
   @ApiProperty({ enum: Role, enumName: 'Role', description: "Caller's role" })
   role!: Role;

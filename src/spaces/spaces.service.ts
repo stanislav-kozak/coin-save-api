@@ -32,6 +32,7 @@ export interface SpaceWithRole {
   name: string;
   slug: string;
   primaryCurrency: string;
+  country: string | null;
   role: Role;
   createdAt: Date;
   updatedAt: Date;
@@ -136,6 +137,7 @@ export class SpacesService {
       name: m.space.name,
       slug: m.space.slug,
       primaryCurrency: m.space.primaryCurrency,
+      country: m.space.country,
       role: m.role,
       createdAt: m.space.createdAt,
       updatedAt: m.space.updatedAt,
@@ -158,7 +160,7 @@ export class SpacesService {
 
   async updateSpace(
     spaceId: string,
-    data: { name?: string; primaryCurrency?: string },
+    data: { name?: string; primaryCurrency?: string; country?: string | null },
   ): Promise<Space> {
     const current = await this.getSpace(spaceId);
     const to = data.primaryCurrency;
@@ -233,6 +235,7 @@ export class SpacesService {
         UPDATE "Space"
         SET "primaryCurrency" = ${to},
             "name" = COALESCE(${data.name ?? null}::text, "name"),
+            "country" = ${data.country === undefined ? Prisma.sql`"country"` : data.country},
             "updatedAt" = NOW()
         WHERE "id" = ${spaceId}
         RETURNING *`;

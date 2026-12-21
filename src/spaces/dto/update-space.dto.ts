@@ -1,6 +1,8 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
+import { Transform } from 'class-transformer';
 import {
   IsIn,
+  IsISO31661Alpha2,
   IsOptional,
   IsString,
   MaxLength,
@@ -24,4 +26,19 @@ export class UpdateSpaceDto {
   @IsOptional()
   @IsIn(SUPPORTED_CURRENCIES)
   primaryCurrency?: string;
+
+  @ApiPropertyOptional({
+    type: String,
+    nullable: true,
+    example: 'UA',
+    description:
+      'ISO 3166-1 alpha-2 country where the space spends; AI advice uses ' +
+      'it for local prices. null clears it.',
+  })
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim().toUpperCase() : value,
+  )
+  @IsISO31661Alpha2()
+  country?: string | null;
 }
