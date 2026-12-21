@@ -300,9 +300,49 @@ cp .env.bak .env && docker compose -f docker-compose.prod.yml up -d
 - «Render .env…»: бракує налаштування в GitHub (назва буде в помилці);
 - «ssh-action»: перевірте `VPS_*` secrets, SSH-ключ у `authorized_keys`
   і що на VPS працює `git pull`;
-- «API did not become healthy»: нижче будуть логи контейнера. Часті причини:
-  неправильний `DATABASE_URL` або обов'язкова змінна з порожнім чи
-  неправильним значенням.
+- «API did not become healthy»: нижче будуть перші й останні логи контейнера
+  (справжня помилка — у перших). Часті причини: неправильний `DATABASE_URL`,
+  обов'язкова змінна з порожнім чи неправильним значенням, закінчився диск;
+- «Only … MB free on the Docker disk»: на VPS менше 2 ГБ вільного місця.
+  Деплой зупинився, нічого не змінивши (див. «Місце на диску»).
+
+**Міграція впала (`P3009` у логах API).** Prisma не застосовує нові міграції,
+поки в базі записана невдала. Текст помилки:
+
+```bash
+docker compose -f docker-compose.prod.yml exec -T db psql -U coinsave -d coinsave \
+  -c "select migration_name, logs from _prisma_migrations where finished_at is null and rolled_back_at is null;"
+```
+
+Усуньте причину. Якщо міграція нічого не встигла створити (Postgres виконує її
+однією транзакцією), позначте її відкоченою і перезапустіть API — вона
+застосується знову:
+
+```bash
+docker compose -f docker-compose.prod.yml run --rm --no-deps -T --entrypoint "" api \
+  npx prisma migrate resolve --rolled-back <назва_міграції>
+docker compose -f docker-compose.prod.yml restart api
+```
+
+**Місце на диску.** Повний диск ламає Postgres (так впав деплой 2026-12-21).
+`deploy.sh` перед деплоєм вимагає ≥ 2 ГБ вільного місця (за потреби спершу
+чистить кеш збірки Docker), а після успішного деплою лишає 3 останні образи
+застосунку (поточний і два для відкату). Що займає місце і як звільнити:
+
+```bash
+df -h /
+docker system df
+docker builder prune -f                 # кеш збірок, безпечно
+journalctl --disk-usage && journalctl --vacuum-size=200M
+```
+
+Розмір системного журналу обмежений один раз на сервері:
+
+```bash
+mkdir -p /etc/systemd/journald.conf.d
+printf '[Journal]\nSystemMaxUse=500M\n' > /etc/systemd/journald.conf.d/size.conf
+systemctl restart systemd-journald
+```
 
 **Подивитися стан на VPS:**
 
