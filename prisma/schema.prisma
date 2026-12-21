@@ -92,6 +92,9 @@ model Space {
   ownerId         String
   owner           User     @relation("SpaceOwner", fields: [ownerId], references: [id])
   primaryCurrency String   @default("EUR")
+  // ISO 3166-1 alpha-2 where the space spends (UA, PL...): context for AI
+  // advice on local prices. null = not set.
+  country         String?
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 

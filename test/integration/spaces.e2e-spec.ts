@@ -209,4 +209,47 @@ describe('Spaces flow (integration)', () => {
       .send({ name: 'X', locale: 'de' })
       .expect(400);
   });
+
+  it('stores the country of a space and lets the owner clear it', async () => {
+    const agent = createCookieAgent(app);
+    const email = 'country@example.com';
+    const password = 'super-secret-1';
+    await agent.post('/api/auth/signup').send({ email, password }).expect(201);
+    await agent
+      .post('/api/auth/verify-email')
+      .send({ token: tokenFor(email, 'verify-email', 'verifyUrl') })
+      .expect(200);
+    await agent.post('/api/auth/login').send({ email, password }).expect(200);
+
+    const created = await agent
+      .post('/api/spaces')
+      .send({ name: 'Home' })
+      .expect(201);
+    const spaceId = created.body.id as string;
+    expect(created.body.country).toBeNull();
+
+    const updated = await agent
+      .patch(`/api/spaces/${spaceId}`)
+      .send({ country: 'pl' })
+      .expect(200);
+    expect(updated.body.country).toBe('PL');
+    const list = await agent.get('/api/spaces').expect(200);
+    expect(
+      (list.body as { id: string; country: string | null }[]).find(
+        (s) => s.id === spaceId,
+      )?.country,
+    ).toBe('PL');
+
+    const bad = await agent
+      .patch(`/api/spaces/${spaceId}`)
+      .send({ country: 'XX' })
+      .expect(400);
+    expect(bad.body.code).toBe('VALIDATION_ERROR');
+
+    const cleared = await agent
+      .patch(`/api/spaces/${spaceId}`)
+      .send({ country: null })
+      .expect(200);
+    expect(cleared.body.country).toBeNull();
+  });
 });
