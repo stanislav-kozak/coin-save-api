@@ -47,6 +47,36 @@ const MODEL_PRICES: Record<string, ModelPrice> = {
   'gemini-3.8-flash': { inputPerMTok: '1.50', outputPerMTok: '7.50' },
 };
 
+// Models offered in the picker, in display order, the default first. A
+// user may still save any other model id (checked by POST /ai/test).
+const MODEL_CHOICES: Record<ByokProvider, string[]> = {
+  ANTHROPIC: ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'],
+  OPENAI: ['gpt-5.4-mini', 'gpt-6.1-terra'],
+  GOOGLE: ['gemini-3.8-flash'],
+};
+
+export interface AiModelOption {
+  id: string;
+  isDefault: boolean;
+  inputPerMTok: string | null;
+  outputPerMTok: string | null;
+}
+
+export function modelOptions(provider: ByokProvider): AiModelOption[] {
+  return MODEL_CHOICES[provider].map((id) => ({
+    id,
+    isDefault: id === DEFAULT_MODELS[provider],
+    inputPerMTok: MODEL_PRICES[id]?.inputPerMTok ?? null,
+    outputPerMTok: MODEL_PRICES[id]?.outputPerMTok ?? null,
+  }));
+}
+
+export function ollamaModelOptions(model: string): AiModelOption[] {
+  return [
+    { id: model, isDefault: true, inputPerMTok: '0', outputPerMTok: '0' },
+  ];
+}
+
 const MILLION = new Prisma.Decimal(1_000_000);
 
 export function computeCostUsd(

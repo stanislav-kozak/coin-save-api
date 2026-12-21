@@ -6,6 +6,7 @@ import {
   HttpCode,
   HttpStatus,
   Param,
+  Patch,
   ParseEnumPipe,
   Post,
   Put,
@@ -27,6 +28,7 @@ import {
 import {
   AiProviderStatusDto,
   SetAiProviderKeyDto,
+  UpdateAiProviderDto,
 } from './dto/ai-provider.dto';
 import {
   AiCompletionResponseDto,
@@ -79,6 +81,20 @@ export class AiController {
     @Body() dto: SetAiProviderKeyDto,
   ) {
     return this.keys.setKey(user.id, provider, dto.apiKey, dto.model);
+  }
+
+  // Another model for a stored key, without sending the key again.
+  @Patch('providers/:provider')
+  @ApiProviderParam()
+  @ApiErrorResponse(HttpStatus.BAD_REQUEST, 'VALIDATION_ERROR')
+  @ApiErrorResponse(HttpStatus.NOT_FOUND, 'AI_PROVIDER_KEY_NOT_FOUND')
+  @ApiOkResponse({ type: AiProviderStatusDto })
+  updateProvider(
+    @CurrentUser() user: AuthenticatedUser,
+    @ProviderParam() provider: ByokProvider,
+    @Body() dto: UpdateAiProviderDto,
+  ) {
+    return this.keys.updateModel(user.id, provider, dto.model);
   }
 
   @Delete('providers/:provider/key')

@@ -142,13 +142,51 @@ describe('AI (integration)', () => {
       .put('/api/ai/providers/ANTHROPIC/key')
       .send({ apiKey })
       .expect(200);
-    expect(saved.body).toEqual({
+    expect(saved.body).toMatchObject({
       provider: 'ANTHROPIC',
       requiresKey: true,
       available: true,
       keyHint: 'WXYZ',
       model: 'claude-haiku-5-5',
     });
+    expect(
+      (saved.body.models as { id: string; isDefault: boolean }[]).map((m) => [
+        m.id,
+        m.isDefault,
+      ]),
+    ).toEqual([
+      ['claude-haiku-5-5', true],
+      ['claude-sonnet-5-5', false],
+      ['claude-opus-5-5', false],
+    ]);
+
+    // Another model without sending the key again, then back to the default.
+    const switched = await agent
+      .patch('/api/ai/providers/ANTHROPIC')
+      .send({ model: 'claude-sonnet-5-5' })
+      .expect(200);
+    expect(switched.body).toMatchObject({
+      model: 'claude-sonnet-5-5',
+      keyHint: 'WXYZ',
+    });
+    await agent
+      .patch('/api/ai/providers/ANTHROPIC')
+      .send({ model: null })
+      .expect(200);
+    const noModel = await agent
+      .patch('/api/ai/providers/ANTHROPIC')
+      .send({})
+      .expect(400);
+    expect(noModel.body.code).toBe('VALIDATION_ERROR');
+    await agent
+      .patch('/api/ai/providers/OLLAMA')
+      .send({ model: null })
+      .expect(400);
+    const noKeyPatch = await agent
+      .patch('/api/ai/providers/OPENAI')
+      .send({ model: 'gpt-6.1-terra' })
+      .expect(404);
+    expect(noKeyPatch.body.code).toBe('AI_PROVIDER_KEY_NOT_FOUND');
     const row = await prisma.aiProviderKey.findFirstOrThrow({
       where: { userId },
     });
