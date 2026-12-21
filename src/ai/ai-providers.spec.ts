@@ -1,5 +1,10 @@
 import { AiProvider } from '@prisma/client';
-import { computeCostUsd } from './ai-providers';
+import {
+  BYOK_PROVIDERS,
+  DEFAULT_MODELS,
+  computeCostUsd,
+  modelOptions,
+} from './ai-providers';
 
 describe('computeCostUsd', () => {
   it('prices input and output tokens per million', () => {
@@ -32,5 +37,31 @@ describe('computeCostUsd', () => {
     expect(
       computeCostUsd(AiProvider.ANTHROPIC, 'claude-haiku-5-5', undefined, 10),
     ).toBeNull();
+  });
+});
+
+describe('modelOptions', () => {
+  it.each(BYOK_PROVIDERS)(
+    'offers %s models with exactly one default, listed first and priced',
+    (provider) => {
+      const options = modelOptions(provider);
+
+      expect(options.filter((o) => o.isDefault)).toHaveLength(1);
+      expect(options[0]).toMatchObject({
+        id: DEFAULT_MODELS[provider],
+        isDefault: true,
+      });
+      expect(options[0].inputPerMTok).not.toBeNull();
+      expect(options[0].outputPerMTok).not.toBeNull();
+    },
+  );
+
+  it('carries the prices used for costUsd', () => {
+    expect(modelOptions(AiProvider.OPENAI)[0]).toEqual({
+      id: 'gpt-5.4-mini',
+      isDefault: true,
+      inputPerMTok: '0.75',
+      outputPerMTok: '4.50',
+    });
   });
 });

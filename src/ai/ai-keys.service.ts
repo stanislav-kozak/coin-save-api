@@ -7,10 +7,13 @@ import { ERROR_CODES } from '../common/constants/error-codes';
 import { KeyCipherService } from './key-cipher.service';
 import { ModelCredentials } from './ai-model.factory';
 import {
+  AiModelOption,
   BYOK_PROVIDERS,
   ByokProvider,
   DEFAULT_MODELS,
   DEFAULT_OLLAMA_MODEL,
+  modelOptions,
+  ollamaModelOptions,
 } from './ai-providers';
 
 export interface AiProviderStatus {
@@ -19,6 +22,7 @@ export interface AiProviderStatus {
   available: boolean;
   keyHint: string | null;
   model: string;
+  models: AiModelOption[];
 }
 
 /** The caller's own provider keys, and which provider a call goes to. */
@@ -35,22 +39,17 @@ export class AiKeysService {
       where: { userId },
     });
     const byProvider = new Map(keys.map((k) => [k.provider, k]));
-    const statuses: AiProviderStatus[] = BYOK_PROVIDERS.map((provider) => {
-      const key = byProvider.get(provider);
-      return {
-        provider,
-        requiresKey: true,
-        available: Boolean(key),
-        keyHint: key?.keyHint ?? null,
-        model: key?.model ?? DEFAULT_MODELS[provider],
-      };
-    });
+    const statuses: AiProviderStatus[] = BYOK_PROVIDERS.map((provider) =>
+      this.keyStatus(provider, byProvider.get(provider)),
+    );
+    const ollamaModel = this.ollamaModel();
     statuses.push({
       provider: AiProvider.OLLAMA,
       requiresKey: false,
       available: Boolean(this.ollamaBaseUrl()),
       keyHint: null,
-      model: this.ollamaModel(),
+      model: ollamaModel,
+      models: ollamaModelOptions(ollamaModel),
     });
     return statuses;
   }
@@ -71,26 +70,31 @@ export class AiKeysService {
       create: { userId, provider, ...data },
       update: data,
     });
-    return {
-      provider,
-      requiresKey: true,
-      available: true,
-      keyHint: key.keyHint,
-      model: key.model ?? DEFAULT_MODELS[provider],
-    };
+    return this.keyStatus(provider, key);
+  }
+
+  /** Switches the model of a stored key; null goes back to the default. */
+  async updateModel(
+    userId: string,
+    provider: ByokProvider,
+    model: string | null,
+  ): Promise<AiProviderStatus> {
+    const { count } = await this.prisma.aiProviderKey.updateMany({
+      where: { userId, provider },
+      data: { model },
+    });
+    if (count === 0) throw this.keyNotFound();
+    const key = await this.prisma.aiProviderKey.findUniqueOrThrow({
+      where: { userId_provider: { userId, provider } },
+    });
+    return this.keyStatus(provider, key);
   }
 
   async deleteKey(userId: string, provider: ByokProvider): Promise<void> {
     const { count } = await this.prisma.aiProviderKey.deleteMany({
       where: { userId, provider },
     });
-    if (count === 0) {
-      throw new AppException(
-        ERROR_CODES.AI_PROVIDER_KEY_NOT_FOUND,
-        HttpStatus.NOT_FOUND,
-        'No key is stored for this provider',
-      );
-    }
+    if (count === 0) throw this.keyNotFound();
   }
 
   /**
@@ -114,6 +118,28 @@ export class AiKeysService {
     if (key) return this.keyCredentials(key);
     if (!requested) return this.ollamaCredentials();
     throw this.notConfigured(requested);
+  }
+
+  private keyStatus(
+    provider: ByokProvider,
+    key: AiProviderKey | undefined,
+  ): AiProviderStatus {
+    return {
+      provider,
+      requiresKey: true,
+      available: Boolean(key),
+      keyHint: key?.keyHint ?? null,
+      model: key?.model ?? DEFAULT_MODELS[provider],
+      models: modelOptions(provider),
+    };
+  }
+
+  private keyNotFound(): AppException {
+    return new AppException(
+      ERROR_CODES.AI_PROVIDER_KEY_NOT_FOUND,
+      HttpStatus.NOT_FOUND,
+      'No key is stored for this provider',
+    );
   }
 
   private keyCredentials(key: AiProviderKey): ModelCredentials {

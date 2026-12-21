@@ -27,6 +27,8 @@ function buildService(
         findUnique: vi.fn().mockResolvedValue(null),
         findFirst: vi.fn().mockResolvedValue(null),
         upsert: vi.fn(),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+        findUniqueOrThrow: vi.fn(),
         deleteMany: vi.fn().mockResolvedValue({ count: 1 }),
       },
     },
@@ -190,6 +192,52 @@ describe('AiKeysService', () => {
         ['GOOGLE', true],
         ['OLLAMA', false],
       ]);
+    });
+
+    it("switches a stored key's model without touching the key", async () => {
+      const { service, prisma, cipher } = buildService({
+        prisma: {
+          aiProviderKey: {
+            findUniqueOrThrow: vi
+              .fn()
+              .mockResolvedValue(storedKey(AiProvider.OPENAI, 'gpt-6.1-terra')),
+          },
+        },
+      });
+
+      const status = await service.updateModel(
+        'u1',
+        AiProvider.OPENAI,
+        'gpt-6.1-terra',
+      );
+
+      expect(prisma.aiProviderKey.updateMany).toHaveBeenCalledWith({
+        where: { userId: 'u1', provider: 'OPENAI' },
+        data: { model: 'gpt-6.1-terra' },
+      });
+      expect(cipher.encrypt).not.toHaveBeenCalled();
+      expect(status).toMatchObject({
+        provider: 'OPENAI',
+        model: 'gpt-6.1-terra',
+        available: true,
+      });
+      expect(status.models[0].id).toBe('gpt-5.4-mini');
+    });
+
+    it('reports a missing key when switching the model', async () => {
+      const { service } = buildService({
+        prisma: {
+          aiProviderKey: {
+            updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+          },
+        },
+      });
+
+      const error = await service
+        .updateModel('u1', AiProvider.OPENAI, null)
+        .catch((e: unknown) => e);
+
+      expect(codeOf(error)).toBe('AI_PROVIDER_KEY_NOT_FOUND');
     });
 
     it('reports a missing key on delete', async () => {
