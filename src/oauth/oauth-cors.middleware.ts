@@ -10,10 +10,14 @@ import type { NextFunction, Request, Response } from 'express';
 export class OAuthCorsMiddleware implements NestMiddleware {
   use(req: Request, res: Response, next: NextFunction): void {
     res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
     res.setHeader(
       'Access-Control-Allow-Headers',
-      'Authorization, Content-Type, MCP-Protocol-Version',
+      'Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id, Last-Event-ID',
+    );
+    res.setHeader(
+      'Access-Control-Expose-Headers',
+      'WWW-Authenticate, Mcp-Session-Id, MCP-Protocol-Version',
     );
     res.setHeader('Access-Control-Max-Age', '86400');
     if (req.method === 'OPTIONS') {
