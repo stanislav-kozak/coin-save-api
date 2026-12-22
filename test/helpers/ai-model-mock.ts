@@ -76,6 +76,8 @@ export interface MockStreamStep {
   text?: string[];
   toolCalls?: { name: string; input: unknown }[];
   usage?: { input: number; output: number };
+  // This call fails with an HTTP error from the provider instead.
+  failWith?: number;
 }
 
 /**
@@ -90,6 +92,9 @@ export function mockModelStreaming(
   return new MockLanguageModelV4({
     doStream: () => {
       const step = steps[Math.min(call++, steps.length - 1)];
+      if (step.failWith) {
+        return Promise.reject(providerFailure(step.failWith));
+      }
       const usage = step.usage ?? { input: 100, output: 20 };
       const chunks: LanguageModelV4StreamPart[] = [
         { type: 'stream-start', warnings: [] },
@@ -123,21 +128,22 @@ export function mockModelStreaming(
   });
 }
 
+function providerFailure(statusCode: number): APICallError {
+  return new APICallError({
+    message: `Provider error ${statusCode}`,
+    url: 'https://provider.test/v1',
+    requestBodyValues: {},
+    statusCode,
+    isRetryable: false,
+  });
+}
+
 /** A streaming model whose provider answers with an HTTP error. */
 export function mockModelStreamFailing(
   statusCode: number,
 ): MockLanguageModelV4 {
   return new MockLanguageModelV4({
-    doStream: () =>
-      Promise.reject(
-        new APICallError({
-          message: `Provider error ${statusCode}`,
-          url: 'https://provider.test/v1',
-          requestBodyValues: {},
-          statusCode,
-          isRetryable: false,
-        }),
-      ),
+    doStream: () => Promise.reject(providerFailure(statusCode)),
   });
 }
 

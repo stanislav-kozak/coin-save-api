@@ -4,7 +4,6 @@ import {
   Delete,
   Get,
   HttpCode,
-  HttpException,
   HttpStatus,
   Logger,
   Param,
@@ -28,10 +27,10 @@ import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { AuthenticatedUser } from '../common/types/authenticated-user';
 import { ApiErrorResponse } from '../common/decorators/api-error-response.decorator';
 import { ErrorResponseDto } from '../common/dto/error-response.dto';
-import { GENERIC_ERROR_CODES } from '../common/constants/error-codes';
 import { EventBus } from '../events/event-bus.service';
 import { AiAdvisorService, AdvisorSink } from './ai-advisor.service';
-import { AI_CALL_THROTTLE, toCompletionResponse } from './ai.controller';
+import { AI_CALL_THROTTLE } from './ai.controller';
+import { streamSse } from './sse';
 import { AiGenerateResult } from './ai.service';
 import {
   AiActionDto,
@@ -212,7 +211,7 @@ export class AiAdvisorController {
     return action;
   }
 
-  private async stream(
+  private stream(
     req: Request,
     res: Response,
     run: (
@@ -220,64 +219,15 @@ export class AiAdvisorController {
       abortSignal: AbortSignal,
     ) => Promise<AiGenerateResult>,
   ): Promise<void> {
-    res.status(HttpStatus.OK);
-    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache, no-transform');
-    res.setHeader('Connection', 'keep-alive');
-    res.setHeader('X-Accel-Buffering', 'no');
-    res.flushHeaders();
-
-    // The user closed the tab or navigated away: stop paying for tokens.
-    const abort = new AbortController();
-    res.on('close', () => {
-      if (!res.writableFinished) abort.abort();
-    });
-    const send = (event: string, data: unknown) => {
-      if (!res.writableEnded) {
-        res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-      }
-    };
-
-    try {
-      const result = await run(
+    return streamSse(req, res, this.logger, (send, abortSignal) =>
+      run(
         {
           start: (ids) => send('start', ids),
           text: (delta) => send('text', { delta }),
           action: (action) => send('action', action),
         },
-        abort.signal,
-      );
-      send('done', toCompletionResponse(result));
-    } catch (error) {
-      send('error', toErrorBody(error));
-      if (!(error instanceof HttpException)) {
-        this.logger.error(
-          `Advisor stream failed: ${(error as Error).message}`,
-          (error as Error).stack,
-        );
-      }
-    } finally {
-      res.end();
-    }
+        abortSignal,
+      ),
+    );
   }
-}
-
-function toErrorBody(error: unknown): ErrorResponseDto {
-  if (error instanceof HttpException) {
-    const body = error.getResponse();
-    if (typeof body === 'object' && body !== null && 'code' in body) {
-      const typed = body as Omit<ErrorResponseDto, 'statusCode'>;
-      return {
-        statusCode: error.getStatus(),
-        code: typed.code,
-        message: typed.message,
-        details: typed.details,
-      };
-    }
-  }
-  return {
-    statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
-    code: GENERIC_ERROR_CODES.INTERNAL_ERROR,
-    message: 'Internal server error',
-  };
 }

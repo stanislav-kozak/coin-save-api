@@ -10,5 +10,6 @@ import { RecurringController } from './recurring.controller';
   imports: [PrismaModule, CurrenciesModule, EventsModule],
   controllers: [RecurringController],
   providers: [RecurringService, RecurringGeneratorService],
+  exports: [RecurringService],
 })
 export class RecurringModule {}

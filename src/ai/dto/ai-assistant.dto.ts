@@ -1,0 +1,177 @@
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  AiActionStatus,
+  AiActionType,
+  AiMessageRole,
+  AiProvider,
+} from '@prisma/client';
+import { Transform } from 'class-transformer';
+import {
+  IsEnum,
+  IsOptional,
+  IsString,
+  MaxLength,
+  MinLength,
+} from 'class-validator';
+import {
+  ApiDateTimeProperty,
+  ApiDecimalProperty,
+} from '../../common/decorators/api-property.decorator';
+import { TimeZoneQuery } from '../../common/decorators/time-zone-query.decorator';
+
+export class AiAssistantMessageRequestDto {
+  @ApiProperty({ minLength: 1, maxLength: 2000 })
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.trim() : value,
+  )
+  @IsString()
+  @MinLength(1)
+  @MaxLength(2000)
+  content!: string;
+
+  @TimeZoneQuery()
+  tz?: string;
+
+  @ApiPropertyOptional({
+    enum: AiProvider,
+    enumName: 'AiProvider',
+    description:
+      'Omit to use the key saved last. The local model (OLLAMA) cannot ' +
+      'use tools: AI_PROVIDER_TOOLS_UNSUPPORTED',
+  })
+  @IsOptional()
+  @IsEnum(AiProvider)
+  provider?: AiProvider;
+}
+
+/**
+ * A change the assistant made (status APPLIED: CREATE_CATEGORY,
+ * CREATE_WALLET, CREATE_RECURRING, SET_LIMIT) or proposes (PENDING until
+ * applied: SET_BALANCE, ADD_INCOME). Fields that don't apply are null.
+ */
+export class AiAssistantActionDto {
+  @ApiProperty()
+  id!: string;
+
+  @ApiProperty({ enum: AiActionType, enumName: 'AiActionType' })
+  type!: AiActionType;
+
+  @ApiProperty({ enum: AiActionStatus, enumName: 'AiActionStatus' })
+  status!: AiActionStatus;
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description: 'The wallet acted on or created; null once deleted',
+  })
+  walletId!: string | null;
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description: 'The category acted on or created; null once deleted',
+  })
+  categoryId!: string | null;
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description: 'CREATE_RECURRING: the payment created',
+  })
+  recurringId!: string | null;
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description: 'CREATE_*: name of what was created',
+  })
+  name!: string | null;
+
+  @ApiProperty({ type: String, nullable: true })
+  walletName!: string | null;
+
+  @ApiProperty({ type: String, nullable: true })
+  categoryName!: string | null;
+
+  @ApiDecimalProperty({
+    nullable: true,
+    description:
+      'SET_LIMIT/CREATE_CATEGORY: limit; CREATE_WALLET: initial balance; ' +
+      'SET_BALANCE: target balance; ADD_INCOME/CREATE_RECURRING: amount',
+  })
+  amount!: string | null;
+
+  @ApiDecimalProperty({
+    nullable: true,
+    description: 'SET_LIMIT: the limit before; SET_BALANCE: the balance before',
+  })
+  previousAmount!: string | null;
+
+  @ApiProperty({ type: String, nullable: true, example: 'UAH' })
+  currency!: string | null;
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    example: '2026-12-22',
+    description: 'ADD_INCOME: day received; CREATE_RECURRING: start date',
+  })
+  date!: string | null;
+
+  @ApiProperty({
+    type: 'integer',
+    nullable: true,
+    description: 'CREATE_RECURRING',
+  })
+  dayOfMonth!: number | null;
+
+  @ApiProperty({
+    type: String,
+    enum: ['EXPENSE', 'INCOME'],
+    nullable: true,
+    description: 'CREATE_RECURRING: expense or income; ADD_INCOME: INCOME',
+  })
+  transactionType!: 'EXPENSE' | 'INCOME' | null;
+
+  @ApiDateTimeProperty({ nullable: true })
+  appliedAt!: string | null;
+}
+
+export class AiAssistantMessageDto {
+  @ApiProperty()
+  id!: string;
+
+  @ApiProperty({ enum: AiMessageRole, enumName: 'AiMessageRole' })
+  role!: AiMessageRole;
+
+  @ApiProperty({ description: 'Plain text' })
+  content!: string;
+
+  @ApiProperty({ type: [AiAssistantActionDto] })
+  actions!: AiAssistantActionDto[];
+
+  @ApiDateTimeProperty()
+  createdAt!: string;
+}
+
+export class AiAssistantConversationDto {
+  @ApiProperty()
+  id!: string;
+
+  @ApiProperty({ example: 'Europe/Kyiv' })
+  timeZone!: string;
+
+  @ApiProperty({ description: 'Start of the first question, for the list' })
+  preview!: string;
+
+  @ApiDateTimeProperty()
+  createdAt!: string;
+
+  @ApiDateTimeProperty()
+  updatedAt!: string;
+}
+
+export class AiAssistantConversationDetailDto extends AiAssistantConversationDto {
+  @ApiProperty({ type: [AiAssistantMessageDto] })
+  messages!: AiAssistantMessageDto[];
+}
