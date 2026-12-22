@@ -1,0 +1,668 @@
+import { HttpStatus, Injectable } from '@nestjs/common';
+import { AiActionType, RecurringFrequency } from '@prisma/client';
+import { z } from 'zod';
+import { PrismaService } from '../prisma/prisma.service';
+import { AppException } from '../common/exceptions/app.exception';
+import { ERROR_CODES } from '../common/constants/error-codes';
+import { SUPPORTED_CURRENCIES } from '../common/constants/currencies';
+import { startOfZonedDay, toZonedDate } from '../common/utils/time-zone';
+import { EventBus } from '../events/event-bus.service';
+import { CategoriesService } from '../categories/categories.service';
+import { CreateCategoryDto } from '../categories/dto/create-category.dto';
+import { UpdateCategoryDto } from '../categories/dto/update-category.dto';
+import { WalletsService } from '../wallets/wallets.service';
+import { CreateWalletDto } from '../wallets/dto/create-wallet.dto';
+import { AdjustBalanceDto } from '../wallets/dto/adjust-balance.dto';
+import { RecurringService } from '../recurring/recurring.service';
+import { CreateRecurringTransactionDto } from '../recurring/dto/create-recurring-transaction.dto';
+import { ExpensesService } from '../expenses/expenses.service';
+import { CreateExpenseDto } from '../expenses/dto/create-expense.dto';
+import {
+  emptyDetails,
+  money,
+  validateAs,
+  type SpaceActionRecord,
+  type SpaceTool,
+  type SpaceToolContext,
+  type SpaceToolOutcome,
+} from './space-tool';
+
+const id = z.string().min(1).max(64);
+const amount = z.number().positive().max(1_000_000_000);
+const day = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/)
+  .refine(isCalendarDay, 'Not a calendar day')
+  .describe('A calendar day, YYYY-MM-DD');
+const currency = z.enum(SUPPORTED_CURRENCIES);
+const icon = z
+  .string()
+  .max(50)
+  .optional()
+  .describe('One emoji, e.g. 🛒; omit for the default');
+const note = z.string().max(500).optional();
+
+const overviewInput = z.object({});
+const createCategoryInput = z.object({
+  name: z.string().min(1).max(100),
+  monthlyLimit: amount
+    .optional()
+    .describe('Monthly budget in the category currency; omit for none'),
+  currency: currency
+    .optional()
+    .describe("Budget currency; omit to follow the space's"),
+  icon,
+});
+const setLimitInput = z.object({
+  categoryId: id,
+  monthlyLimit: amount
+    .nullable()
+    .describe('In the category limitCurrency; null removes the limit'),
+});
+const createWalletInput = z.object({
+  name: z.string().min(1).max(100),
+  currency,
+  initialBalance: z
+    .number()
+    .min(-1_000_000_000)
+    .max(1_000_000_000)
+    .optional()
+    .describe('Balance it starts with (default 0); negative for a debt'),
+  icon,
+});
+const createRecurringInput = z.object({
+  walletId: id,
+  categoryId: id.optional(),
+  type: z.enum(['EXPENSE', 'INCOME']),
+  amount: amount.describe('Per payment, in the wallet currency'),
+  name: z.string().min(1).max(100).describe('e.g. "Netflix", "Salary"'),
+  dayOfMonth: z
+    .number()
+    .int()
+    .min(1)
+    .max(31)
+    .describe('Day of the month it is due; past month end = last day'),
+  startDate: day.optional().describe('First month it applies; default today'),
+  endDate: day.optional().describe('Last day it applies; omit for no end'),
+  note,
+});
+const setBalanceInput = z.object({
+  walletId: id,
+  balance: z
+    .number()
+    .min(-1_000_000_000)
+    .max(1_000_000_000)
+    .describe('What the wallet holds now, in its currency'),
+  note,
+});
+const addIncomeInput = z.object({
+  walletId: id,
+  amount: amount.describe('In the wallet currency'),
+  categoryId: id.optional(),
+  date: day.optional().describe('When it was received; default today'),
+  note,
+});
+
+type WalletRow = {
+  id: string;
+  name: string;
+  currency: string;
+  archived: boolean;
+};
+
+/**
+ * What an assistant can do in a space: one definition per tool (input
+ * schema, description, effect), used by the dashboard chat and the MCP
+ * server alike. Every change goes through the same services, DTO rules
+ * and realtime events as the REST endpoints.
+ */
+@Injectable()
+export class SpaceToolsService {
+  readonly tools: readonly SpaceTool[];
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly events: EventBus,
+    private readonly categories: CategoriesService,
+    private readonly wallets: WalletsService,
+    private readonly recurring: RecurringService,
+    private readonly expenses: ExpensesService,
+  ) {
+    this.tools = [
+      {
+        name: 'get_space_overview',
+        title: 'Space overview',
+        description:
+          'The space: primary currency, country, member count, today in ' +
+          'the user time zone, active wallets with balances, categories ' +
+          'with monthly limits, and active recurring payments. Call it to ' +
+          'find ids before changing anything.',
+        input: overviewInput,
+        access: 'read',
+        run: (ctx) => this.overview(ctx),
+      },
+      {
+        name: 'create_category',
+        title: 'Create a category',
+        description:
+          'Creates a spending category, optionally with a monthly limit. ' +
+          'Names are unique in the space (case-insensitive).',
+        input: createCategoryInput,
+        access: 'write',
+        run: (ctx, input) =>
+          this.createCategory(ctx, createCategoryInput.parse(input)),
+      },
+      {
+        name: 'set_category_limit',
+        title: 'Set a category limit',
+        description:
+          'Sets or removes the monthly limit of a category, in its ' +
+          'limitCurrency.',
+        input: setLimitInput,
+        access: 'write',
+        run: (ctx, input) => this.setLimit(ctx, setLimitInput.parse(input)),
+      },
+      {
+        name: 'create_wallet',
+        title: 'Create a wallet',
+        description:
+          'Creates a wallet (cash, card, account) in a currency with a ' +
+          'starting balance.',
+        input: createWalletInput,
+        access: 'write',
+        run: (ctx, input) =>
+          this.createWallet(ctx, createWalletInput.parse(input)),
+      },
+      {
+        name: 'create_recurring_payment',
+        title: 'Create a recurring payment',
+        description:
+          'Creates a monthly recurring expense or income (rent, ' +
+          'subscription, salary) on a wallet. It is recorded on its day ' +
+          'each month from startDate; nothing is back-filled.',
+        input: createRecurringInput,
+        access: 'write',
+        run: (ctx, input) =>
+          this.createRecurring(ctx, createRecurringInput.parse(input)),
+      },
+      {
+        name: 'set_wallet_balance',
+        title: 'Set a wallet balance',
+        description:
+          'Sets what a wallet holds now by recording one balance ' +
+          'adjustment for the difference (not income or an expense; ' +
+          'past months keep their balances).',
+        input: setBalanceInput,
+        access: 'confirm',
+        preview: (ctx, input) =>
+          this.previewBalance(ctx, setBalanceInput.parse(input)),
+        run: (ctx, input) => this.setBalance(ctx, setBalanceInput.parse(input)),
+      },
+      {
+        name: 'add_income',
+        title: 'Add income',
+        description:
+          'Records money received into a wallet (salary, gift, refund), ' +
+          'today or on a past day.',
+        input: addIncomeInput,
+        access: 'confirm',
+        preview: (ctx, input) =>
+          this.previewIncome(ctx, addIncomeInput.parse(input)),
+        run: (ctx, input) => this.addIncome(ctx, addIncomeInput.parse(input)),
+      },
+    ];
+  }
+
+  find(name: string): SpaceTool | undefined {
+    return this.tools.find((t) => t.name === name);
+  }
+
+  private async overview(ctx: SpaceToolContext): Promise<SpaceToolOutcome> {
+    const [space, members, wallets, categories, recurring] = await Promise.all([
+      this.space(ctx.spaceId),
+      this.prisma.membership.count({ where: { spaceId: ctx.spaceId } }),
+      this.wallets.listWallets(ctx.spaceId, false),
+      this.categories.listCategories(ctx.spaceId, false),
+      this.recurring.listRecurringTransactions(ctx.spaceId, false),
+    ]);
+    const walletNames = new Map(wallets.map((w) => [w.id, w.name]));
+    const categoryNames = new Map(categories.map((c) => [c.id, c.name]));
+    return {
+      result: {
+        space: {
+          name: space.name,
+          primaryCurrency: space.primaryCurrency,
+          country: space.country,
+          members,
+        },
+        today: toZonedDate(new Date(), ctx.timeZone),
+        wallets: wallets.map((w) => ({
+          id: w.id,
+          name: w.name,
+          currency: w.currency,
+          balance: w.balance.toString(),
+        })),
+        categories: categories.map((c) => ({
+          id: c.id,
+          name: c.name,
+          limitCurrency: c.currency ?? space.primaryCurrency,
+          monthlyLimit: c.monthlyLimit?.toString() ?? null,
+        })),
+        recurring: recurring.map((r) => ({
+          id: r.id,
+          name: r.name,
+          type: r.type,
+          amount: r.amount.toString(),
+          currency: r.currency,
+          dayOfMonth: r.dayOfMonth,
+          wallet: walletNames.get(r.walletId) ?? null,
+          category: r.categoryId
+            ? (categoryNames.get(r.categoryId) ?? null)
+            : null,
+        })),
+      },
+    };
+  }
+
+  private async createCategory(
+    ctx: SpaceToolContext,
+    input: z.infer<typeof createCategoryInput>,
+  ): Promise<SpaceToolOutcome> {
+    const dto = await validateAs(CreateCategoryDto, {
+      ...input,
+      monthlyLimit:
+        input.monthlyLimit === undefined
+          ? undefined
+          : money(input.monthlyLimit),
+    });
+    const [space, category] = await Promise.all([
+      this.space(ctx.spaceId),
+      this.categories.createCategory(ctx.spaceId, dto),
+    ]);
+    this.events.emitToSpace(ctx.spaceId, 'category.changed', ctx.userId);
+    const limitCurrency = category.currency ?? space.primaryCurrency;
+    const monthlyLimit = category.monthlyLimit?.toString() ?? null;
+    return {
+      result: {
+        category: {
+          id: category.id,
+          name: category.name,
+          limitCurrency,
+          monthlyLimit,
+        },
+      },
+      record: {
+        type: AiActionType.CREATE_CATEGORY,
+        walletId: null,
+        categoryId: category.id,
+        details: {
+          ...emptyDetails(),
+          name: category.name,
+          categoryName: category.name,
+          amount: monthlyLimit,
+          currency: limitCurrency,
+        },
+      },
+    };
+  }
+
+  private async setLimit(
+    ctx: SpaceToolContext,
+    input: z.infer<typeof setLimitInput>,
+  ): Promise<SpaceToolOutcome> {
+    const dto = await validateAs(UpdateCategoryDto, {
+      monthlyLimit:
+        input.monthlyLimit === null ? null : money(input.monthlyLimit),
+    });
+    const [space, before] = await Promise.all([
+      this.space(ctx.spaceId),
+      this.categories.getCategory(ctx.spaceId, input.categoryId),
+    ]);
+    const category = await this.categories.updateCategory(
+      ctx.spaceId,
+      before.id,
+      { monthlyLimit: dto.monthlyLimit },
+    );
+    this.events.emitToSpace(ctx.spaceId, 'category.changed', ctx.userId);
+    const limitCurrency = category.currency ?? space.primaryCurrency;
+    const monthlyLimit = category.monthlyLimit?.toString() ?? null;
+    return {
+      result: {
+        category: {
+          id: category.id,
+          name: category.name,
+          limitCurrency,
+          monthlyLimit,
+        },
+      },
+      record: {
+        type: AiActionType.SET_LIMIT,
+        walletId: null,
+        categoryId: category.id,
+        details: {
+          ...emptyDetails(),
+          categoryName: category.name,
+          amount: monthlyLimit,
+          previousAmount: before.monthlyLimit?.toString() ?? null,
+          currency: limitCurrency,
+        },
+      },
+    };
+  }
+
+  private async createWallet(
+    ctx: SpaceToolContext,
+    input: z.infer<typeof createWalletInput>,
+  ): Promise<SpaceToolOutcome> {
+    const dto = await validateAs(CreateWalletDto, {
+      ...input,
+      initialBalance: money(input.initialBalance ?? 0),
+    });
+    const wallet = await this.wallets.createWallet(ctx.spaceId, dto);
+    this.events.emitToSpace(ctx.spaceId, 'wallet.changed', ctx.userId);
+    return {
+      result: {
+        wallet: {
+          id: wallet.id,
+          name: wallet.name,
+          currency: wallet.currency,
+          balance: wallet.balance.toString(),
+        },
+      },
+      record: {
+        type: AiActionType.CREATE_WALLET,
+        walletId: wallet.id,
+        categoryId: null,
+        details: {
+          ...emptyDetails(),
+          name: wallet.name,
+          walletName: wallet.name,
+          amount: wallet.initialBalance.toString(),
+          currency: wallet.currency,
+        },
+      },
+    };
+  }
+
+  private async createRecurring(
+    ctx: SpaceToolContext,
+    input: z.infer<typeof createRecurringInput>,
+  ): Promise<SpaceToolOutcome> {
+    const dto = await validateAs(CreateRecurringTransactionDto, {
+      ...input,
+      amount: money(input.amount),
+      frequency: RecurringFrequency.MONTHLY,
+      startDate: input.startDate ?? toZonedDate(new Date(), ctx.timeZone),
+    });
+    const recurring = await this.recurring.createRecurringTransaction(
+      ctx.spaceId,
+      ctx.userId,
+      dto,
+    );
+    this.events.emitToSpace(ctx.spaceId, 'recurring.changed', ctx.userId);
+    const [wallet, category] = await Promise.all([
+      this.findWallet(ctx.spaceId, recurring.walletId),
+      recurring.categoryId
+        ? this.categories.getCategory(ctx.spaceId, recurring.categoryId)
+        : null,
+    ]);
+    const startDate = dto.startDate.slice(0, 10);
+    return {
+      result: {
+        recurring: {
+          id: recurring.id,
+          name: recurring.name,
+          type: recurring.type,
+          amount: recurring.amount.toString(),
+          currency: recurring.currency,
+          dayOfMonth: recurring.dayOfMonth,
+          startDate,
+        },
+      },
+      record: {
+        type: AiActionType.CREATE_RECURRING,
+        walletId: wallet.id,
+        categoryId: category?.id ?? null,
+        details: {
+          ...emptyDetails(),
+          name: recurring.name,
+          walletName: wallet.name,
+          categoryName: category?.name ?? null,
+          recurringId: recurring.id,
+          amount: recurring.amount.toString(),
+          currency: recurring.currency,
+          date: startDate,
+          dayOfMonth: recurring.dayOfMonth,
+          transactionType: input.type,
+        },
+      },
+    };
+  }
+
+  private async previewBalance(
+    ctx: SpaceToolContext,
+    input: z.infer<typeof setBalanceInput>,
+  ): Promise<SpaceActionRecord> {
+    const dto = await this.balanceDto(input);
+    const wallet = await this.wallets.getWallet(ctx.spaceId, input.walletId);
+    assertActive(wallet);
+    return balanceRecord(wallet, dto.targetBalance, wallet.balance.toString());
+  }
+
+  private async setBalance(
+    ctx: SpaceToolContext,
+    input: z.infer<typeof setBalanceInput>,
+  ): Promise<SpaceToolOutcome> {
+    const dto = await this.balanceDto(input);
+    const before = await this.wallets.getWallet(ctx.spaceId, input.walletId);
+    const wallet = await this.wallets.adjustBalance(
+      ctx.spaceId,
+      before.id,
+      ctx.userId,
+      dto,
+    );
+    this.events.emitToSpace(ctx.spaceId, 'wallet.changed', ctx.userId);
+    this.events.emitToSpace(ctx.spaceId, 'expense.changed', ctx.userId);
+    return {
+      result: {
+        wallet: {
+          id: wallet.id,
+          name: wallet.name,
+          currency: wallet.currency,
+          balance: wallet.balance.toString(),
+        },
+      },
+      record: balanceRecord(
+        wallet,
+        dto.targetBalance,
+        before.balance.toString(),
+      ),
+    };
+  }
+
+  private balanceDto(input: z.infer<typeof setBalanceInput>) {
+    return validateAs(AdjustBalanceDto, {
+      targetBalance: money(input.balance),
+      note: input.note,
+    });
+  }
+
+  private async previewIncome(
+    ctx: SpaceToolContext,
+    input: z.infer<typeof addIncomeInput>,
+  ): Promise<SpaceActionRecord> {
+    const { dto, date } = await this.incomeDto(ctx, input);
+    const [wallet, category] = await Promise.all([
+      this.findWallet(ctx.spaceId, dto.walletId),
+      dto.categoryId ? this.findCategory(ctx.spaceId, dto.categoryId) : null,
+    ]);
+    assertActive(wallet);
+    if (category?.archived) {
+      throw new AppException(
+        ERROR_CODES.CATEGORY_ARCHIVED,
+        HttpStatus.CONFLICT,
+        'Cannot use an archived category',
+      );
+    }
+    return incomeRecord(wallet, category, dto.amount, date);
+  }
+
+  private async addIncome(
+    ctx: SpaceToolContext,
+    input: z.infer<typeof addIncomeInput>,
+  ): Promise<SpaceToolOutcome> {
+    const { dto, date } = await this.incomeDto(ctx, input);
+    const income = await this.expenses.createExpense(
+      ctx.spaceId,
+      ctx.userId,
+      dto,
+    );
+    this.events.emitToSpace(ctx.spaceId, 'expense.changed', ctx.userId);
+    const [wallet, category] = await Promise.all([
+      this.findWallet(ctx.spaceId, dto.walletId),
+      dto.categoryId ? this.findCategory(ctx.spaceId, dto.categoryId) : null,
+    ]);
+    return {
+      result: {
+        income: {
+          id: income.id,
+          amount: dto.amount.toString(),
+          currency: wallet.currency,
+          wallet: wallet.name,
+          date,
+        },
+      },
+      record: incomeRecord(wallet, category, dto.amount, date),
+    };
+  }
+
+  // A past day is booked at its local noon; today (or no date) at now.
+  private async incomeDto(
+    ctx: SpaceToolContext,
+    input: z.infer<typeof addIncomeInput>,
+  ) {
+    const today = toZonedDate(new Date(), ctx.timeZone);
+    const date = input.date ?? today;
+    if (date > today) {
+      throw new AppException(
+        ERROR_CODES.INVALID_OCCURRED_AT,
+        HttpStatus.BAD_REQUEST,
+        'Income cannot be dated in the future',
+      );
+    }
+    const occurredAt =
+      date === today
+        ? new Date()
+        : new Date(
+            startOfZonedDay(date, ctx.timeZone).getTime() + 12 * 3_600_000,
+          );
+    const dto = await validateAs(CreateExpenseDto, {
+      walletId: input.walletId,
+      categoryId: input.categoryId,
+      type: 'INCOME',
+      amount: money(input.amount),
+      occurredAt: occurredAt.toISOString(),
+      note: input.note,
+    });
+    return { dto, date };
+  }
+
+  private space(spaceId: string) {
+    return this.prisma.space.findUniqueOrThrow({
+      where: { id: spaceId },
+      select: { name: true, primaryCurrency: true, country: true },
+    });
+  }
+
+  private async findWallet(
+    spaceId: string,
+    walletId: string,
+  ): Promise<WalletRow> {
+    const wallet = await this.prisma.wallet.findFirst({
+      where: { id: walletId, spaceId },
+      select: { id: true, name: true, currency: true, archived: true },
+    });
+    if (!wallet) {
+      throw new AppException(
+        ERROR_CODES.WALLET_NOT_FOUND,
+        HttpStatus.NOT_FOUND,
+        'Wallet not found',
+      );
+    }
+    return wallet;
+  }
+
+  private async findCategory(spaceId: string, categoryId: string) {
+    const category = await this.prisma.category.findFirst({
+      where: { id: categoryId, spaceId },
+      select: { id: true, name: true, archived: true },
+    });
+    if (!category) {
+      throw new AppException(
+        ERROR_CODES.CATEGORY_NOT_FOUND,
+        HttpStatus.NOT_FOUND,
+        'Category not found',
+      );
+    }
+    return category;
+  }
+}
+
+function isCalendarDay(value: string): boolean {
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return (
+    !Number.isNaN(parsed.getTime()) &&
+    parsed.toISOString().slice(0, 10) === value
+  );
+}
+
+function assertActive(wallet: { archived: boolean }): void {
+  if (wallet.archived) {
+    throw new AppException(
+      ERROR_CODES.WALLET_ARCHIVED,
+      HttpStatus.CONFLICT,
+      'Cannot use an archived wallet',
+    );
+  }
+}
+
+function balanceRecord(
+  wallet: { id: string; name: string; currency: string },
+  target: number,
+  previous: string,
+): SpaceActionRecord {
+  return {
+    type: AiActionType.SET_BALANCE,
+    walletId: wallet.id,
+    categoryId: null,
+    details: {
+      ...emptyDetails(),
+      walletName: wallet.name,
+      amount: target.toString(),
+      previousAmount: previous,
+      currency: wallet.currency,
+    },
+  };
+}
+
+function incomeRecord(
+  wallet: WalletRow,
+  category: { id: string; name: string } | null,
+  amount: number,
+  date: string,
+): SpaceActionRecord {
+  return {
+    type: AiActionType.ADD_INCOME,
+    walletId: wallet.id,
+    categoryId: category?.id ?? null,
+    details: {
+      ...emptyDetails(),
+      walletName: wallet.name,
+      categoryName: category?.name ?? null,
+      amount: amount.toString(),
+      currency: wallet.currency,
+      date,
+      transactionType: 'INCOME',
+    },
+  };
+}

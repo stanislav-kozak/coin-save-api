@@ -85,6 +85,12 @@
   пропонує зміни інструментами `suggest_limit`/`suggest_split` → `AiAction`, які користувач застосовує
   кнопкою (`.../actions/:id/apply`). Історія розмов (`AiConversation`/`AiMessage`) зберігає текст —
   на відміну від `AiRequest`. `POST .../ai/insights` — deprecated.
+  AI-асистент (`ai-assistant.*`, `/api/spaces/:id/ai/assistant/conversations`, `AiConversation.kind = ASSISTANT`):
+  чат на дашборді, що змінює простір інструментами з `src/space-tools/` (спільні з майбутнім MCP).
+  Створення категорій/гаманців/регулярних платежів і ліміти — одразу (`AiAction` APPLIED);
+  `set_wallet_balance`/`add_income` — лише пропозиція (PENDING → `.../actions/:id/apply`).
+  Інструмент валідує вхід DTO відповідного ендпоінту (`validateAs`) і йде через ті самі сервіси та
+  realtime-події. Ollama для асистента не підтримується (`AI_PROVIDER_TOOLS_UNSUPPORTED`).
 - Глобально: префікс `/api`, `ValidationPipe({ whitelist, transform })`, `AppExceptionFilter`,
   `ThrottlerGuard` (100 запитів/хв). Коди помилок — `src/common/constants/error-codes.ts`.
 - Валюти: frankfurter (ECB) + другий провайдер для `UAH`/`RUB` — whitelist у

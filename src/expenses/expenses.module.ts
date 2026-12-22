@@ -9,5 +9,6 @@ import { EventsModule } from '../events/events.module';
   imports: [PrismaModule, CurrenciesModule, EventsModule],
   controllers: [ExpensesController],
   providers: [ExpensesService],
+  exports: [ExpensesService],
 })
 export class ExpensesModule {}

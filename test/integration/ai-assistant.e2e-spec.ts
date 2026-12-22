@@ -1,0 +1,374 @@
+import { execSync } from 'child_process';
+import { randomBytes } from 'crypto';
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import cookieParser from 'cookie-parser';
+import type { MockLanguageModelV4 } from 'ai/test';
+import {
+  PostgreSqlContainer,
+  StartedPostgreSqlContainer,
+} from '@testcontainers/postgresql';
+import { AppModule } from '../../src/app.module';
+import { AppExceptionFilter } from '../../src/common/filters/app-exception.filter';
+import { MailService } from '../../src/mail/mail.service';
+import { PrismaService } from '../../src/prisma/prisma.service';
+import { AiModelFactory } from '../../src/ai/ai-model.factory';
+import { toZonedDate } from '../../src/common/utils/time-zone';
+import { createCookieAgent } from '../helpers/cookie-agent';
+import { readEvents } from '../helpers/sse';
+import { mockModelStreaming, streamPromptText } from '../helpers/ai-model-mock';
+
+describe('AI assistant (integration)', () => {
+  let container: StartedPostgreSqlContainer;
+  let app: INestApplication;
+  let prisma: PrismaService;
+  const capturedEmails: { to: string; vars: Record<string, string> }[] = [];
+  let nextModel: MockLanguageModelV4;
+
+  beforeAll(async () => {
+    container = await new PostgreSqlContainer('postgres:17-alpine')
+      .withDatabase('coinsave_test')
+      .withUsername('postgres')
+      .withPassword('postgres')
+      .start();
+
+    process.env.DATABASE_URL = container.getConnectionUri();
+    process.env.JWT_ACCESS_SECRET = 'test-access-secret';
+    process.env.JWT_REFRESH_SECRET = 'test-refresh-secret';
+    process.env.FRONTEND_URL = 'http://localhost:3001';
+    process.env.RESEND_API_KEY = 'unused-in-tests';
+    process.env.GOOGLE_CLIENT_ID = 'unused-in-tests';
+    process.env.GOOGLE_CLIENT_SECRET = 'unused-in-tests';
+    process.env.AI_KEYS_ENCRYPTION_KEY = randomBytes(32).toString('base64');
+    process.env.OLLAMA_BASE_URL = 'http://ollama.test:11434';
+    process.env.OLLAMA_MODEL = 'gemma3:1b';
+
+    execSync('npx prisma migrate deploy', {
+      env: process.env,
+      stdio: 'inherit',
+    });
+
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(MailService)
+      .useValue({
+        send: (
+          to: string,
+          _locale: string,
+          _template: string,
+          vars: Record<string, string>,
+        ): Promise<void> => {
+          capturedEmails.push({ to, vars });
+          return Promise.resolve();
+        },
+      })
+      .overrideProvider(AiModelFactory)
+      .useValue({ create: () => nextModel })
+      .compile();
+
+    app = moduleRef.createNestApplication();
+    app.setGlobalPrefix('api');
+    app.use(cookieParser());
+    app.useGlobalPipes(
+      new ValidationPipe({ whitelist: true, transform: true }),
+    );
+    app.useGlobalFilters(new AppExceptionFilter());
+    await app.init();
+
+    prisma = app.get(PrismaService);
+  }, 60_000);
+
+  afterAll(async () => {
+    await app.close();
+    await container.stop();
+  });
+
+  async function signUp(email: string) {
+    const agent = createCookieAgent(app);
+    const password = 'super-secret-1';
+    await agent.post('/api/auth/signup').send({ email, password }).expect(201);
+    const verifyToken = new URL(
+      capturedEmails.find((e) => e.to === email)!.vars.verifyUrl,
+    ).searchParams.get('token');
+    await agent
+      .post('/api/auth/verify-email')
+      .send({ token: verifyToken })
+      .expect(200);
+    await agent.post('/api/auth/login').send({ email, password }).expect(200);
+    return agent;
+  }
+
+  it('makes changes at once, proposes balance and income for confirmation', async () => {
+    const agent = await signUp('assistant@example.com');
+    const space = await agent
+      .post('/api/spaces')
+      .send({ name: 'Home', locale: 'en' })
+      .expect(201);
+    const spaceId = space.body.id as string;
+    const currency = space.body.primaryCurrency as string;
+    const wallet = await agent
+      .post(`/api/spaces/${spaceId}/wallets`)
+      .send({ name: 'Card', currency, initialBalance: 1000 })
+      .expect(201);
+    const walletId = wallet.body.id as string;
+    const base = `/api/spaces/${spaceId}/ai/assistant/conversations`;
+
+    // Only the local model available: it can't use tools.
+    const local = await agent
+      .post(base)
+      .send({ content: 'Create a category' })
+      .expect(400);
+    expect(local.body.code).toBe('AI_PROVIDER_TOOLS_UNSUPPORTED');
+
+    await agent
+      .put('/api/ai/providers/OPENAI/key')
+      .send({ apiKey: 'sk-test-key-WXYZ' })
+      .expect(200);
+    const empty = await agent.post(base).send({ content: '  ' }).expect(400);
+    expect(empty.body.code).toBe('VALIDATION_ERROR');
+
+    const yesterday = toZonedDate(
+      new Date(Date.now() - 86_400_000),
+      'Europe/Kyiv',
+    );
+    nextModel = mockModelStreaming([
+      {
+        toolCalls: [
+          {
+            name: 'create_category',
+            input: { name: 'Coffee', monthlyLimit: 500.123456, icon: '☕' },
+          },
+          {
+            name: 'create_recurring_payment',
+            input: {
+              walletId,
+              type: 'EXPENSE',
+              amount: 15,
+              name: 'Netflix',
+              dayOfMonth: 5,
+            },
+          },
+          {
+            name: 'create_wallet',
+            input: { name: 'Cash', currency: 'UAH', initialBalance: 300 },
+          },
+          {
+            name: 'set_wallet_balance',
+            input: { walletId, balance: 900 },
+          },
+          {
+            name: 'add_income',
+            input: { walletId, amount: 250, date: yesterday, note: 'Gift' },
+          },
+          // Refused with an error the model reads, no change made.
+          {
+            name: 'set_category_limit',
+            input: { categoryId: 'nope', monthlyLimit: 10 },
+          },
+          {
+            name: 'add_income',
+            input: { walletId, amount: 1, date: '2999-01-01' },
+          },
+        ],
+      },
+      { text: ['Done: Coffee, Netflix, Cash. ', 'Confirm the balance.'] },
+    ]);
+    const events = await readEvents(
+      agent.post(base).send({ content: 'Set up my budget', tz: 'UTC' }),
+    );
+    const firstModel = nextModel;
+
+    expect(events.map((e) => e.event)).toEqual([
+      'start',
+      'action',
+      'action',
+      'action',
+      'action',
+      'action',
+      'text',
+      'text',
+      'done',
+    ]);
+    const conversationId = events[0].data.conversationId as string;
+    const actions = events
+      .filter((e) => e.event === 'action')
+      .map((e) => e.data);
+    const byType = Object.fromEntries(actions.map((a) => [a.type, a]));
+    expect(byType.CREATE_CATEGORY).toMatchObject({
+      status: 'APPLIED',
+      name: 'Coffee',
+      amount: '500.1235',
+      currency,
+    });
+    expect(byType.CREATE_RECURRING).toMatchObject({
+      status: 'APPLIED',
+      name: 'Netflix',
+      walletId,
+      walletName: 'Card',
+      amount: '15',
+      dayOfMonth: 5,
+      transactionType: 'EXPENSE',
+      date: toZonedDate(new Date(), 'UTC'),
+    });
+    expect(byType.CREATE_WALLET).toMatchObject({
+      status: 'APPLIED',
+      name: 'Cash',
+      amount: '300',
+      currency: 'UAH',
+    });
+    expect(byType.SET_BALANCE).toMatchObject({
+      status: 'PENDING',
+      walletId,
+      amount: '900',
+      previousAmount: '1000',
+      appliedAt: null,
+    });
+    expect(byType.ADD_INCOME).toMatchObject({
+      status: 'PENDING',
+      amount: '250',
+      date: yesterday,
+      transactionType: 'INCOME',
+    });
+    expect(events.at(-1)!.data.text).toBe(
+      'Done: Coffee, Netflix, Cash. Confirm the balance.',
+    );
+
+    // The model saw the space and then the tool results, errors included.
+    const firstPrompt = streamPromptText(firstModel, 0);
+    expect(firstPrompt).toContain(walletId);
+    expect(firstPrompt).toContain('Answer in English');
+    const secondPrompt = streamPromptText(firstModel, 1);
+    expect(secondPrompt).toContain('CATEGORY_NOT_FOUND');
+    expect(secondPrompt).toContain('INVALID_OCCURRED_AT');
+    expect(secondPrompt).toContain('not done until they do');
+
+    // Made at once; the balance and the income wait.
+    const coffee = await prisma.category.findFirstOrThrow({
+      where: { spaceId, name: 'Coffee' },
+    });
+    expect(coffee.monthlyLimit?.toString()).toBe('500.1235');
+    expect(coffee.icon).toBe('☕');
+    expect(
+      await prisma.recurringTransaction.count({ where: { spaceId } }),
+    ).toBe(1);
+    const wallets = await agent
+      .get(`/api/spaces/${spaceId}/wallets`)
+      .expect(200);
+    expect(wallets.body).toHaveLength(2);
+    const card = () =>
+      agent.get(`/api/spaces/${spaceId}/wallets/${walletId}`).expect(200);
+    expect(Number((await card()).body.balance)).toBe(1000);
+
+    // Its own list, apart from the advisor's.
+    const list = await agent.get(base).expect(200);
+    expect(list.body).toHaveLength(1);
+    expect(list.body[0]).toMatchObject({
+      id: conversationId,
+      preview: 'Set up my budget',
+      timeZone: 'UTC',
+    });
+    const advisorList = await agent
+      .get(`/api/spaces/${spaceId}/ai/conversations`)
+      .expect(200);
+    expect(advisorList.body).toHaveLength(0);
+    await agent
+      .get(`/api/spaces/${spaceId}/ai/conversations/${conversationId}`)
+      .expect(404);
+
+    const detail = await agent.get(`${base}/${conversationId}`).expect(200);
+    const messages = detail.body.messages as { role: string }[];
+    expect(messages.map((m) => m.role)).toEqual(['USER', 'ASSISTANT']);
+    expect(detail.body.messages[1].actions).toHaveLength(5);
+
+    // Confirming runs the change; twice is refused; done ones aren't confirmable.
+    const apply = (actionId: unknown) =>
+      agent.post(`${base}/${conversationId}/actions/${String(actionId)}/apply`);
+    const balance = await apply(byType.SET_BALANCE.id).expect(200);
+    expect(balance.body).toMatchObject({ status: 'APPLIED', amount: '900' });
+    expect(balance.body.appliedAt).not.toBeNull();
+    expect(Number((await card()).body.balance)).toBe(900);
+    const again = await apply(byType.SET_BALANCE.id).expect(409);
+    expect(again.body.code).toBe('AI_ACTION_ALREADY_APPLIED');
+    await apply(byType.ADD_INCOME.id).expect(200);
+    expect(Number((await card()).body.balance)).toBe(1150);
+    const income = await prisma.expense.findFirstOrThrow({
+      where: { spaceId, type: 'INCOME' },
+    });
+    expect(income.note).toBe('Gift');
+    expect(toZonedDate(income.occurredAt, 'UTC')).toBe(yesterday);
+    const done = await apply(byType.CREATE_CATEGORY.id).expect(404);
+    expect(done.body.code).toBe('AI_ACTION_NOT_FOUND');
+
+    // A follow-up sees what was done and confirmed.
+    nextModel = mockModelStreaming([{ text: ['All set.'] }]);
+    const followUp = await readEvents(
+      agent
+        .post(`${base}/${conversationId}/messages`)
+        .send({ content: 'Anything else?' }),
+    );
+    expect(followUp.at(-1)!.event).toBe('done');
+    const history = streamPromptText(nextModel, 0);
+    expect(history).toContain('CREATE_CATEGORY (name: Coffee');
+    expect(history).toContain('SET_BALANCE (wallet: Card');
+    expect(history).toContain('confirmed by the user');
+    expect(history).toContain('Anything else?');
+
+    // Someone else's chat doesn't exist for them.
+    const stranger = await signUp('stranger@example.com');
+    const theirSpace = await stranger
+      .post('/api/spaces')
+      .send({ name: 'Theirs' })
+      .expect(201);
+    await stranger
+      .get(
+        `/api/spaces/${theirSpace.body.id as string}/ai/assistant/conversations/${conversationId}`,
+      )
+      .expect(404);
+
+    await agent.delete(`${base}/${conversationId}`).expect(204);
+    await agent.delete(`${base}/${conversationId}`).expect(404);
+  });
+
+  it('keeps the chat when the model fails after making a change', async () => {
+    const agent = await signUp('failing@example.com');
+    const space = await agent
+      .post('/api/spaces')
+      .send({ name: 'Home', locale: 'en' })
+      .expect(201);
+    const spaceId = space.body.id as string;
+    await agent
+      .put('/api/ai/providers/OPENAI/key')
+      .send({ apiKey: 'sk-test-key-WXYZ' })
+      .expect(200);
+    const base = `/api/spaces/${spaceId}/ai/assistant/conversations`;
+
+    nextModel = mockModelStreaming([
+      { toolCalls: [{ name: 'create_category', input: { name: 'Pets' } }] },
+      { failWith: 500 },
+    ]);
+    const events = await readEvents(
+      agent.post(base).send({ content: 'Add a Pets category' }),
+    );
+    expect(events.map((e) => e.event)).toEqual(['start', 'action', 'error']);
+    expect(events[2].data.code).toBe('AI_PROVIDER_ERROR');
+
+    expect(
+      await prisma.category.count({ where: { spaceId, name: 'Pets' } }),
+    ).toBe(1);
+    const detail = await agent
+      .get(`${base}/${events[0].data.conversationId as string}`)
+      .expect(200);
+    expect(detail.body.messages[1].actions[0]).toMatchObject({
+      type: 'CREATE_CATEGORY',
+      status: 'APPLIED',
+      name: 'Pets',
+    });
+
+    // Nothing made, nothing kept.
+    nextModel = mockModelStreaming([{ failWith: 500 }]);
+    const failed = await readEvents(
+      agent.post(base).send({ content: 'Hello' }),
+    );
+    expect(failed.map((e) => e.event)).toEqual(['start', 'error']);
+    expect((await agent.get(base).expect(200)).body).toHaveLength(1);
+  });
+});

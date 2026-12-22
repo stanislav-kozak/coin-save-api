@@ -3,6 +3,7 @@ import { HttpStatus, Injectable } from '@nestjs/common';
 import {
   AiActionStatus,
   AiActionType,
+  AiConversationKind,
   AiMessageRole,
   AiProvider,
   Prisma,
@@ -131,6 +132,7 @@ export class AiAdvisorService {
                   id: conversationId,
                   spaceId: input.spaceId,
                   userId: input.userId,
+                  kind: AiConversationKind.ADVISOR,
                   periodFrom: context.period.from,
                   periodTo: context.period.to,
                   timeZone: context.timeZone,
@@ -159,8 +161,9 @@ export class AiAdvisorService {
       input.provider,
     );
     const context = await this.context(input.spaceId, input.userId, {
-      from: conversation.periodFrom,
-      to: conversation.periodTo,
+      // Always set on an advisor chat.
+      from: conversation.periodFrom!,
+      to: conversation.periodTo!,
       tz: conversation.timeZone,
     });
 
@@ -205,7 +208,7 @@ export class AiAdvisorService {
 
   async list(userId: string, spaceId: string): Promise<AiConversationDto[]> {
     const conversations = await this.prisma.aiConversation.findMany({
-      where: { userId, spaceId },
+      where: { userId, spaceId, kind: AiConversationKind.ADVISOR },
       orderBy: { updatedAt: 'desc' },
       include: {
         messages: {
@@ -249,7 +252,12 @@ export class AiAdvisorService {
     conversationId: string,
   ): Promise<void> {
     const { count } = await this.prisma.aiConversation.deleteMany({
-      where: { id: conversationId, userId, spaceId },
+      where: {
+        id: conversationId,
+        userId,
+        spaceId,
+        kind: AiConversationKind.ADVISOR,
+      },
     });
     if (count === 0) throw conversationNotFound();
   }
@@ -268,7 +276,14 @@ export class AiAdvisorService {
     const action = await this.prisma.aiAction.findFirst({
       where: {
         id: actionId,
-        message: { conversation: { id: conversationId, userId, spaceId } },
+        message: {
+          conversation: {
+            id: conversationId,
+            userId,
+            spaceId,
+            kind: AiConversationKind.ADVISOR,
+          },
+        },
       },
     });
     if (!action) {
@@ -513,7 +528,12 @@ export class AiAdvisorService {
     conversationId: string,
   ): Promise<AiConversation> {
     const conversation = await this.prisma.aiConversation.findFirst({
-      where: { id: conversationId, userId, spaceId },
+      where: {
+        id: conversationId,
+        userId,
+        spaceId,
+        kind: AiConversationKind.ADVISOR,
+      },
     });
     if (!conversation) throw conversationNotFound();
     return conversation;
@@ -551,6 +571,7 @@ function toActionRow(action: ProposedAction, messageId: string): ActionRow {
     id: action.id,
     messageId,
     type: action.type,
+    walletId: null,
     categoryId: category.id,
     categoryName: category.name,
     reason: action.reason,
@@ -568,8 +589,8 @@ export function toActionDto(row: ActionRow): AiActionDto {
     type: row.type,
     status: row.status,
     categoryId: row.categoryId,
-    categoryName: row.categoryName,
-    reason: row.reason,
+    categoryName: row.categoryName ?? '',
+    reason: row.reason ?? '',
     currency: payload.currency ?? '',
     monthlyLimit:
       row.type === AiActionType.SET_LIMIT
@@ -603,8 +624,8 @@ function toConversationDto(
 ): AiConversationDto {
   return {
     id: conversation.id,
-    periodFrom: conversation.periodFrom,
-    periodTo: conversation.periodTo,
+    periodFrom: conversation.periodFrom ?? '',
+    periodTo: conversation.periodTo ?? '',
     timeZone: conversation.timeZone,
     preview: firstAnswer.slice(0, PREVIEW_LENGTH),
     createdAt: conversation.createdAt.toISOString(),

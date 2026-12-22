@@ -16,7 +16,7 @@ import { AiKeysService } from './ai-keys.service';
 import { AiModelFactory, type ModelCredentials } from './ai-model.factory';
 import { computeCostUsd } from './ai-providers';
 
-export type AiFeature = 'test' | 'insights' | 'advisor';
+export type AiFeature = 'test' | 'insights' | 'advisor' | 'assistant';
 
 export interface AiGenerateOptions {
   userId: string;
@@ -47,6 +47,8 @@ export interface AiStreamOptions {
   messages: ModelMessage[];
   /** Tools the model may call; their execute() runs during the stream. */
   tools?: ToolSet;
+  /** Model calls at most (text, tool calls, text...); default 4. */
+  maxSteps?: number;
   maxOutputTokens: number;
   abortSignal?: AbortSignal;
   onText: (delta: string) => void;
@@ -129,7 +131,7 @@ export class AiService {
         instructions: options.instructions,
         messages: options.messages,
         tools: options.tools,
-        stopWhen: isStepCount(MAX_STREAM_STEPS),
+        stopWhen: isStepCount(options.maxSteps ?? MAX_STREAM_STEPS),
         maxOutputTokens: options.maxOutputTokens,
         maxRetries: 1,
         timeout: isOllama ? STREAM_TIMEOUT_MS.ollama : STREAM_TIMEOUT_MS.hosted,

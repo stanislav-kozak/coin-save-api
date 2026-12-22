@@ -156,6 +156,7 @@ model Wallet {
   expenses          Expense[]              @relation("WalletTransactions")
   incomingTransfers Expense[]              @relation("TransferDestination")
   recurring         RecurringTransaction[]
+  aiActions         AiAction[]
 
   @@index([spaceId])
 }
@@ -357,22 +358,31 @@ model AiRequest {
 
 // AI budget advisor: a chat per user and space. Unlike AiRequest, it keeps
 // the text: follow-up questions need the history. Only its author sees it.
+// ADVISOR analyses a period and suggests; ASSISTANT changes the space on
+// request (the dashboard chat). Separate lists, same tables.
+enum AiConversationKind {
+  ADVISOR
+  ASSISTANT
+}
+
 model AiConversation {
-  id         String   @id @default(cuid())
+  id         String             @id @default(cuid())
   spaceId    String
-  space      Space    @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  space      Space              @relation(fields: [spaceId], references: [id], onDelete: Cascade)
   userId     String
-  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  // The analysed period, YYYY-MM-DD in timeZone; follow-ups reuse it.
-  periodFrom String
-  periodTo   String
+  user       User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  kind       AiConversationKind @default(ADVISOR)
+  // ADVISOR only (null for ASSISTANT): the analysed period, YYYY-MM-DD in
+  // timeZone; follow-ups reuse it.
+  periodFrom String?
+  periodTo   String?
   timeZone   String
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
+  createdAt  DateTime           @default(now())
+  updatedAt  DateTime           @updatedAt
 
   messages AiMessage[]
 
-  @@index([spaceId, userId, updatedAt])
+  @@index([spaceId, userId, kind, updatedAt])
 }
 
 enum AiMessageRole {
@@ -394,8 +404,13 @@ model AiMessage {
 }
 
 enum AiActionType {
-  SET_LIMIT
-  SPLIT_CATEGORY
+  SET_LIMIT // advisor: proposed; assistant: done
+  SPLIT_CATEGORY // advisor
+  CREATE_CATEGORY // assistant: done
+  CREATE_WALLET // assistant: done
+  CREATE_RECURRING // assistant: done
+  SET_BALANCE // assistant: proposed, applied by the user
+  ADD_INCOME // assistant: proposed, applied by the user
 }
 
 enum AiActionStatus {
@@ -403,7 +418,9 @@ enum AiActionStatus {
   APPLIED
 }
 
-// A change the advisor proposed, applied by the user with one click.
+// A change the advisor proposed (applied by the user with one click), or
+// one the assistant made (APPLIED at once) or proposed (SET_BALANCE,
+// ADD_INCOME: PENDING until the user confirms).
 model AiAction {
   id           String         @id @default(cuid())
   messageId    String
@@ -411,15 +428,21 @@ model AiAction {
   type         AiActionType
   categoryId   String?
   category     Category?      @relation(fields: [categoryId], references: [id], onDelete: SetNull)
-  // SET_LIMIT: { monthlyLimit, currency, previousLimit }
+  walletId     String?
+  wallet       Wallet?        @relation(fields: [walletId], references: [id], onDelete: SetNull)
+  // Advisor SET_LIMIT: { monthlyLimit, currency, previousLimit }
   // SPLIT_CATEGORY: { currency, categories: [{ name, monthlyLimit }] }
+  // Assistant: { details } (what the card shows) and, for a proposed
+  // change, { input } (the validated tool input applied on confirm).
   payload      Json
   // The category name when proposed, so the button reads right later.
-  categoryName String
-  reason       String
+  categoryName String?
+  // Why the model proposes it; null for what the assistant did at once.
+  reason       String?
   status       AiActionStatus @default(PENDING)
   appliedAt    DateTime?
   createdAt    DateTime       @default(now())
 
   @@index([messageId])
+  @@index([walletId])
 }
