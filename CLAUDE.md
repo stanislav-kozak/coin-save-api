@@ -65,7 +65,9 @@
   ім'я, мова), spaces (+ invitations, default categories мовою UI через `locale` у `POST /api/spaces`),
   wallets (зміна валюти з конвертацією за сьогоднішнім курсом), categories (власна валюта бюджету,
   `monthlyLimit: null` знімає ліміт), expenses, transfers (переказ між гаманцями — рядок
-  `Expense` з `type: TRANSFER` і `toWalletId`/`toAmount`; не витрата й не дохід, у totals не йде),
+  `Expense` з `type: TRANSFER` і `toWalletId`/`toAmount`; не витрата й не дохід, у totals не йде;
+  так само `ADJUSTMENT` — коригування балансу `POST .../wallets/:id/adjust-balance`, сума зі знаком,
+  без категорії, лише видаляється),
   recurring, analytics (+ CSV), currencies
   (`GET /api/currencies/rate`), notifications, events (Socket.IO, авторизація з httpOnly access-cookie),
   health (`GET /api/health`), mail (MJML-шаблони `en`/`uk`, plain-text частини).

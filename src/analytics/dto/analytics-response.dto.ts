@@ -128,7 +128,7 @@ export class AnalyticsExpenseItemDto {
   @ApiProperty({ type: String, nullable: true })
   categoryId!: string | null;
 
-  @ApiProperty({ description: 'Empty for a TRANSFER' })
+  @ApiProperty({ description: 'Empty for a TRANSFER or an ADJUSTMENT' })
   categoryName!: string;
 
   @ApiProperty()

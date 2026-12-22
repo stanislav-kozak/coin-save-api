@@ -101,6 +101,7 @@ export class ExpensesController {
     'WALLET_ARCHIVED',
     'CATEGORY_ARCHIVED',
     'EXPENSE_IS_TRANSFER',
+    'EXPENSE_IS_ADJUSTMENT',
   )
   @ApiErrorResponse(HttpStatus.SERVICE_UNAVAILABLE, 'CURRENCY_API_UNAVAILABLE')
   @ApiOkResponse({ type: ExpenseResponseDto })

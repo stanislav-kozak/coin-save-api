@@ -164,6 +164,14 @@ export class ExpensesService {
         'Transfers are edited via the transfers endpoint',
       );
     }
+    if (existing.type === TransactionType.ADJUSTMENT) {
+      // Its amount is a difference to a balance: delete it and adjust again.
+      throw new AppException(
+        ERROR_CODES.EXPENSE_IS_ADJUSTMENT,
+        HttpStatus.CONFLICT,
+        'Balance adjustments cannot be edited, only deleted',
+      );
+    }
 
     if (input.categoryId) {
       await this.assertCategoryInSpace(spaceId, input.categoryId);

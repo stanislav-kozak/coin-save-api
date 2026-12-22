@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { AiActionType, Prisma } from '@prisma/client';
+import { AiActionType, Prisma, type TransactionType } from '@prisma/client';
 import { tool, type ToolSet } from 'ai';
 import { z } from 'zod';
 import type { AnalyticsResponse } from '../analytics/analytics.service';
@@ -74,7 +74,7 @@ export interface AdvisorCategory {
 
 export interface AdvisorRecurring {
   categoryId: string | null;
-  type: 'EXPENSE' | 'INCOME' | 'TRANSFER';
+  type: TransactionType;
   amount: Prisma.Decimal;
   currency: string;
 }

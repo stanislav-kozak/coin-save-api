@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  HttpCode,
   HttpStatus,
   Param,
   Patch,
@@ -9,10 +10,15 @@ import {
   Query,
   UseGuards,
 } from '@nestjs/common';
-import { ApiCreatedResponse, ApiOkResponse } from '@nestjs/swagger';
+import {
+  ApiCreatedResponse,
+  ApiOkResponse,
+  ApiOperation,
+} from '@nestjs/swagger';
 import { WalletsService } from './wallets.service';
 import { CreateWalletDto } from './dto/create-wallet.dto';
 import { UpdateWalletDto } from './dto/update-wallet.dto';
+import { AdjustBalanceDto } from './dto/adjust-balance.dto';
 import { ListWalletsQueryDto } from './dto/list-wallets-query.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { SpaceMemberGuard } from '../common/guards/space-member.guard';
@@ -85,6 +91,37 @@ export class WalletsController {
       this.events.emitToSpace(spaceId, 'expense.changed', user.id);
       this.events.emitToSpace(spaceId, 'recurring.changed', user.id);
     }
+    return wallet;
+  }
+
+  @Post(':walletId/adjust-balance')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Set the current balance',
+    description:
+      'Adds one ADJUSTMENT transaction for the difference, dated now; ' +
+      'nothing when the balance already matches. Past periods keep their ' +
+      'balances, unlike changing initialBalance.',
+  })
+  @ApiErrorResponse(HttpStatus.BAD_REQUEST, 'VALIDATION_ERROR')
+  @ApiErrorResponse(HttpStatus.NOT_FOUND, 'WALLET_NOT_FOUND')
+  @ApiErrorResponse(HttpStatus.CONFLICT, 'WALLET_ARCHIVED')
+  @ApiErrorResponse(HttpStatus.SERVICE_UNAVAILABLE, 'CURRENCY_API_UNAVAILABLE')
+  @ApiOkResponse({ type: WalletResponseDto })
+  async adjustBalance(
+    @Param('spaceId') spaceId: string,
+    @Param('walletId') walletId: string,
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: AdjustBalanceDto,
+  ) {
+    const wallet = await this.walletsService.adjustBalance(
+      spaceId,
+      walletId,
+      user.id,
+      dto,
+    );
+    this.events.emitToSpace(spaceId, 'wallet.changed', user.id);
+    this.events.emitToSpace(spaceId, 'expense.changed', user.id);
     return wallet;
   }
 

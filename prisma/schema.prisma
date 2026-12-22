@@ -190,6 +190,7 @@ enum TransactionType {
   EXPENSE
   INCOME
   TRANSFER // between two wallets of the space; neither expense nor income
+  ADJUSTMENT // balance correction: signed amount, no category; neither expense nor income
 }
 
 model Expense {
