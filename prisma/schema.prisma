@@ -30,6 +30,7 @@ model User {
   aiProviderKeys   AiProviderKey[]
   aiRequests       AiRequest[]
   aiConversations  AiConversation[]
+  oauthGrants      OAuthGrant[]
 }
 
 model AuthAccount {
@@ -107,6 +108,7 @@ model Space {
   invitations     Invitation[]
   aiRequests      AiRequest[]
   aiConversations AiConversation[]
+  oauthGrants     OAuthGrant[]
 }
 
 model Membership {
@@ -445,4 +447,92 @@ model AiAction {
 
   @@index([messageId])
   @@index([walletId])
+}
+
+// ── OAuth 2.1 (MCP clients: claude.ai, Claude Desktop, Cursor...) ──
+// This API is the authorization server; tokens are opaque, stored as
+// SHA-256 hashes, and bound to one space and to the MCP resource.
+
+// Registered by the client itself (RFC 7591); its name is self-asserted.
+model OAuthClient {
+  id                      String   @id // client_id
+  name                    String
+  redirectUris            String[]
+  clientUri               String?
+  // none (public: PKCE only), client_secret_basic or client_secret_post
+  tokenEndpointAuthMethod String
+  secretHash              String?
+  createdAt               DateTime @default(now())
+
+  requests OAuthAuthorizationRequest[]
+  grants   OAuthGrant[]
+}
+
+// An /authorize call waiting for the user on the consent page.
+model OAuthAuthorizationRequest {
+  id            String      @id
+  clientId      String
+  client        OAuthClient @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  redirectUri   String
+  state         String?
+  codeChallenge String // S256
+  scope         String
+  resource      String
+  expiresAt     DateTime
+  createdAt     DateTime    @default(now())
+
+  @@index([expiresAt])
+}
+
+// What the user approved: one client acting as them in one space. The
+// "connected app" they can revoke; revoking kills all its tokens.
+model OAuthGrant {
+  id         String      @id @default(cuid())
+  clientId   String
+  client     OAuthClient @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  userId     String
+  user       User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  spaceId    String
+  space      Space       @relation(fields: [spaceId], references: [id], onDelete: Cascade)
+  scope      String
+  resource   String
+  createdAt  DateTime    @default(now())
+  lastUsedAt DateTime?
+  revokedAt  DateTime?
+
+  codes  OAuthAuthorizationCode[]
+  tokens OAuthToken[]
+
+  @@index([userId])
+}
+
+model OAuthAuthorizationCode {
+  codeHash      String     @id
+  grantId       String
+  grant         OAuthGrant @relation(fields: [grantId], references: [id], onDelete: Cascade)
+  redirectUri   String
+  codeChallenge String
+  expiresAt     DateTime
+  usedAt        DateTime?
+  createdAt     DateTime   @default(now())
+}
+
+enum OAuthTokenKind {
+  ACCESS
+  REFRESH
+}
+
+model OAuthToken {
+  id        String         @id @default(cuid())
+  grantId   String
+  grant     OAuthGrant     @relation(fields: [grantId], references: [id], onDelete: Cascade)
+  kind      OAuthTokenKind
+  tokenHash String         @unique
+  expiresAt DateTime
+  // REFRESH: set when rotated; using it again revokes the grant.
+  usedAt    DateTime?
+  createdAt DateTime       @default(now())
+
+  @@index([grantId])
+  @@index([expiresAt])
 }

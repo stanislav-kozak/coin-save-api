@@ -91,6 +91,12 @@
   `set_wallet_balance`/`add_income` — лише пропозиція (PENDING → `.../actions/:id/apply`).
   Інструмент валідує вхід DTO відповідного ендпоінту (`validateAs`) і йде через ті самі сервіси та
   realtime-події. Ollama для асистента не підтримується (`AI_PROVIDER_TOOLS_UNSUPPORTED`).
+- OAuth 2.1 (`src/oauth`) — сервер авторизації для MCP-клієнтів: issuer = `FRONTEND_URL`, ресурс
+  `${FRONTEND_URL}/api/mcp`, DCR (RFC 7591), лише PKCE S256, токени непрозорі (у БД — SHA-256), access 1 год,
+  refresh 30 днів з ротацією (повторне використання refresh/коду відкликає grant). Згода — сторінка фронту
+  `/oauth/consent?request=`, користувач обирає один простір; `OAuthGrant` = «підключений застосунок».
+  Протокольні ендпоінти відповідають у форматі OAuth (`OAuthErrorFilter`) і виключені з OpenAPI;
+  `/.well-known/oauth-*` Caddy переписує на `/api/.well-known/...`.
 - Глобально: префікс `/api`, `ValidationPipe({ whitelist, transform })`, `AppExceptionFilter`,
   `ThrottlerGuard` (100 запитів/хв). Коди помилок — `src/common/constants/error-codes.ts`.
 - Валюти: frankfurter (ECB) + другий провайдер для `UAH`/`RUB` — whitelist у
@@ -104,7 +110,7 @@
 
 ## Інфраструктура
 - VPS: `docker-compose.prod.yml` — `api`, `web` (фронтенд з окремого репо `coin-save-app`),
-  `db`, `db-backup`, `caddy` (`/api/*` і `/socket.io/*` → api, решта → web; спільний origin
+  `db`, `db-backup`, `caddy` (`/api/*`, `/socket.io/*` і `/.well-known/oauth-*` → api, решта → web; спільний origin
   потрібен для auth-cookie). Деплой сервісу: `./deploy.sh api|web <sha>`.
 - Міграції застосовуються при старті контейнера (`docker-entrypoint.sh`).
 - Продовий `.env` генерується CI з GitHub Environment `production` — на VPS вручну не редагується.
