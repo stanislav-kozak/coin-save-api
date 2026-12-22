@@ -201,4 +201,120 @@ describe('Wallets flow (integration)', () => {
       .expect(404);
     expect(res.body.code).toBe('WALLET_NOT_FOUND');
   });
+  it('sets the balance with an adjustment that stays out of income and expenses', async () => {
+    const agent = createCookieAgent(app);
+    const email = 'adjuster@example.com';
+    const password = 'super-secret-1';
+
+    await agent.post('/api/auth/signup').send({ email, password }).expect(201);
+    const verifyEmail = capturedEmails.find((e) => e.to === email);
+    const verifyToken = new URL(verifyEmail!.vars.verifyUrl).searchParams.get(
+      'token',
+    );
+    await agent
+      .post('/api/auth/verify-email')
+      .send({ token: verifyToken })
+      .expect(200);
+    await agent.post('/api/auth/login').send({ email, password }).expect(200);
+
+    const space = await agent
+      .post('/api/spaces')
+      .send({ name: 'Home' })
+      .expect(201);
+    const spaceId = space.body.id as string;
+    const currency = space.body.primaryCurrency as string;
+    const wallet = await agent
+      .post(`/api/spaces/${spaceId}/wallets`)
+      .send({ name: 'Card', currency, initialBalance: 1000 })
+      .expect(201);
+    const walletId = wallet.body.id as string;
+    const base = `/api/spaces/${spaceId}`;
+
+    await agent
+      .post(`${base}/expenses`)
+      .send({
+        walletId,
+        type: 'EXPENSE',
+        amount: 150,
+        occurredAt: new Date().toISOString(),
+      })
+      .expect(201);
+
+    const up = await agent
+      .post(`${base}/wallets/${walletId}/adjust-balance`)
+      .send({ targetBalance: 900, note: 'Bank sync' })
+      .expect(200);
+    expect(Number(up.body.balance)).toBe(900);
+    const down = await agent
+      .post(`${base}/wallets/${walletId}/adjust-balance`)
+      .send({ targetBalance: 700 })
+      .expect(200);
+    expect(Number(down.body.balance)).toBe(700);
+    // Already there: no third row.
+    await agent
+      .post(`${base}/wallets/${walletId}/adjust-balance`)
+      .send({ targetBalance: 700 })
+      .expect(200);
+
+    const adjustments = await agent
+      .get(`${base}/expenses?type=ADJUSTMENT`)
+      .expect(200);
+    expect(
+      (adjustments.body as { amount: string; note: string | null }[])
+        .map((e) => [Number(e.amount), e.note])
+        .sort(),
+    ).toEqual([
+      [-200, null],
+      [50, 'Bank sync'],
+    ]);
+    const lowered = (
+      adjustments.body as { id: string; amount: string; categoryId: null }[]
+    ).find((e) => Number(e.amount) < 0)!;
+    expect(lowered.categoryId).toBeNull();
+
+    const today = new Date().toISOString().slice(0, 10);
+    const analytics = await agent
+      .get(`${base}/analytics?from=${today}&to=${today}&tz=UTC`)
+      .expect(200);
+    expect(Number(analytics.body.totalExpense)).toBe(150);
+    expect(Number(analytics.body.totalIncome)).toBe(0);
+    const csv = await agent
+      .get(`${base}/expenses.csv?from=${today}&to=${today}&tz=UTC`)
+      .expect(200);
+    expect(csv.text).toContain('ADJUSTMENT,Card,,-200');
+
+    const edit = await agent
+      .patch(`${base}/expenses/${lowered.id}`)
+      .send({ note: 'x' })
+      .expect(409);
+    expect(edit.body.code).toBe('EXPENSE_IS_ADJUSTMENT');
+    await agent.delete(`${base}/expenses/${lowered.id}`).expect(204);
+    const restored = await agent.get(`${base}/wallets/${walletId}`).expect(200);
+    expect(Number(restored.body.balance)).toBe(900);
+
+    for (const invalid of [
+      {},
+      { targetBalance: 'abc' },
+      { targetBalance: 1.23456 },
+      { targetBalance: 1, note: 'x'.repeat(501) },
+    ]) {
+      const res = await agent
+        .post(`${base}/wallets/${walletId}/adjust-balance`)
+        .send(invalid)
+        .expect(400);
+      expect(res.body.code).toBe('VALIDATION_ERROR');
+    }
+
+    await agent.patch(`${base}/wallets/${walletId}/archive`).expect(200);
+    const archived = await agent
+      .post(`${base}/wallets/${walletId}/adjust-balance`)
+      .send({ targetBalance: 1 })
+      .expect(409);
+    expect(archived.body.code).toBe('WALLET_ARCHIVED');
+    const missing = await agent
+      .post(`${base}/wallets/nope/adjust-balance`)
+      .send({ targetBalance: 1 })
+      .expect(404);
+    expect(missing.body.code).toBe('WALLET_NOT_FOUND');
+  });
 });

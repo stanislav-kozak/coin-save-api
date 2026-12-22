@@ -523,6 +523,24 @@ describe('ExpensesService', () => {
       expect(prisma.expense.update).not.toHaveBeenCalled();
     });
 
+    it('refuses to edit a balance adjustment: it can only be deleted', async () => {
+      const { service, prisma } = buildService();
+      prisma.expense.findUnique.mockResolvedValue({
+        ...baseExpense,
+        type: TransactionType.ADJUSTMENT,
+        categoryId: null,
+      });
+
+      await expect(
+        service.updateExpense('s1', 'e1', { note: 'x' }),
+      ).rejects.toMatchObject({
+        response: expect.objectContaining({
+          code: 'EXPENSE_IS_ADJUSTMENT',
+        }) as unknown,
+      });
+      expect(prisma.expense.update).not.toHaveBeenCalled();
+    });
+
     it('recomputes fxRate/amountInPrimary when amount changes', async () => {
       const { service, prisma, getRate } = buildService();
       prisma.expense.findUnique.mockResolvedValue(baseExpense);

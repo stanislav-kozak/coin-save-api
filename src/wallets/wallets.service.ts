@@ -27,6 +27,11 @@ export interface CreateWalletInput {
   initialBalance: number;
 }
 
+export interface AdjustBalanceInput {
+  targetBalance: number;
+  note?: string;
+}
+
 export interface UpdateWalletInput {
   name?: string;
   icon?: string | null;
@@ -189,6 +194,73 @@ export class WalletsService {
     return this.getWallet(wallet.spaceId, wallet.id);
   }
 
+  // Brings the balance to targetBalance with one ADJUSTMENT row for the
+  // difference, dated now, so past periods keep their balances (unlike
+  // editing initialBalance). No row when the balance already matches.
+  async adjustBalance(
+    spaceId: string,
+    walletId: string,
+    createdById: string,
+    input: AdjustBalanceInput,
+  ): Promise<WalletWithBalance> {
+    const wallet = await this.findWalletOrThrow(spaceId, walletId);
+    if (wallet.archived) {
+      throw new AppException(
+        ERROR_CODES.WALLET_ARCHIVED,
+        HttpStatus.CONFLICT,
+        'Cannot adjust the balance of an archived wallet',
+      );
+    }
+
+    const movements = await this.sumMovements([wallet.id]);
+    const movement = movements.get(wallet.id) ?? new Prisma.Decimal(0);
+    const current = this.toWalletWithBalance(wallet, movement);
+    const delta = new Prisma.Decimal(input.targetBalance).minus(
+      current.balance,
+    );
+    if (delta.isZero()) {
+      return current;
+    }
+
+    const space = await this.prisma.space.findUnique({
+      where: { id: spaceId },
+      select: { primaryCurrency: true },
+    });
+    if (!space) {
+      throw new AppException(
+        ERROR_CODES.SPACE_NOT_FOUND,
+        HttpStatus.NOT_FOUND,
+        'Space not found',
+      );
+    }
+
+    const occurredAt = new Date();
+    const fxRate = (
+      await this.currency.getRate(
+        wallet.currency,
+        space.primaryCurrency,
+        occurredAt,
+      )
+    ).toDecimalPlaces(8);
+
+    await this.prisma.expense.create({
+      data: {
+        spaceId,
+        walletId: wallet.id,
+        type: TransactionType.ADJUSTMENT,
+        amount: delta,
+        walletCurrency: wallet.currency,
+        amountInPrimary: delta.times(fxRate),
+        fxRate,
+        note: input.note,
+        occurredAt,
+        createdById,
+      },
+    });
+
+    return this.toWalletWithBalance(wallet, movement.plus(delta));
+  }
+
   archiveWallet(spaceId: string, walletId: string): Promise<WalletWithBalance> {
     return this.setArchived(spaceId, walletId, true);
   }
@@ -250,6 +322,7 @@ export class WalletsService {
 
     // Money leaves a wallet as an expense or a transfer out (walletId side)
     // and arrives as an income or a transfer in (toWalletId side, toAmount).
+    // An adjustment's amount is already signed.
     const [sums, transfersIn] = await Promise.all([
       this.prisma.expense.groupBy({
         by: ['walletId', 'type'],
@@ -270,7 +343,10 @@ export class WalletsService {
       const current = movements.get(row.walletId) ?? new Prisma.Decimal(0);
       const amount = row._sum.amount ?? new Prisma.Decimal(0);
       const signed =
-        row.type === TransactionType.INCOME ? amount : amount.negated();
+        row.type === TransactionType.INCOME ||
+        row.type === TransactionType.ADJUSTMENT
+          ? amount
+          : amount.negated();
       movements.set(row.walletId, current.plus(signed));
     }
     for (const row of transfersIn) {

@@ -23,11 +23,15 @@ export class ExpenseResponseDto {
     enumName: 'TransactionType',
     description:
       'TRANSFER moves money between two wallets: not an expense or income, ' +
-      'excluded from totals, categories and budgets',
+      'excluded from totals, categories and budgets. ADJUSTMENT corrects a ' +
+      'wallet balance: signed amount (negative lowers it), no category, ' +
+      'excluded from totals the same way; it can be deleted but not edited',
   })
   type!: TransactionType;
 
-  @ApiDecimalProperty({ description: 'In walletCurrency' })
+  @ApiDecimalProperty({
+    description: 'In walletCurrency; negative only for an ADJUSTMENT',
+  })
   amount!: string;
 
   @ApiProperty()

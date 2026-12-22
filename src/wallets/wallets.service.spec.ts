@@ -22,6 +22,10 @@ function buildService(
     },
     expense: {
       groupBy: vi.fn().mockResolvedValue([]),
+      create: vi.fn(),
+    },
+    space: {
+      findUnique: vi.fn().mockResolvedValue({ primaryCurrency: 'EUR' }),
     },
   };
   const prisma = buildPrismaMock(basePrisma, overrides.prisma);
@@ -133,6 +137,128 @@ describe('WalletsService', () => {
       by: ['toWalletId'],
       where: { type: TransactionType.TRANSFER, toWalletId: { in: ['w1'] } },
       _sum: { toAmount: true },
+    });
+  });
+
+  it('adds signed adjustments to the balance', async () => {
+    const { service } = buildService({
+      prisma: {
+        wallet: { findUnique: vi.fn().mockResolvedValue(baseWallet) },
+        expense: {
+          groupBy: vi
+            .fn()
+            .mockResolvedValueOnce([
+              {
+                walletId: 'w1',
+                type: TransactionType.ADJUSTMENT,
+                _sum: { amount: new Prisma.Decimal(-120.5) },
+              },
+            ])
+            .mockResolvedValueOnce([]),
+        },
+      },
+    });
+
+    const result = await service.getWallet('s1', 'w1');
+
+    expect(result.balance.toNumber()).toBe(879.5);
+  });
+
+  describe('adjustBalance', () => {
+    function withBalance(expenseSum: number) {
+      return buildService({
+        prisma: {
+          wallet: { findUnique: vi.fn().mockResolvedValue(baseWallet) },
+          expense: {
+            groupBy: vi
+              .fn()
+              .mockResolvedValueOnce([
+                {
+                  walletId: 'w1',
+                  type: TransactionType.EXPENSE,
+                  _sum: { amount: new Prisma.Decimal(expenseSum) },
+                },
+              ])
+              .mockResolvedValueOnce([]),
+            create: vi.fn().mockResolvedValue({}),
+          },
+        },
+        getRate: vi.fn().mockResolvedValue(new Prisma.Decimal('0.0234567891')),
+      });
+    }
+
+    it('records the difference as one signed ADJUSTMENT dated now', async () => {
+      // 1000 initial - 150 spent = 850; bring it down to 700.
+      const { service, prisma, getRate } = withBalance(150);
+      const before = Date.now();
+
+      const result = await service.adjustBalance('s1', 'w1', 'u1', {
+        targetBalance: 700,
+        note: 'Bank sync',
+      });
+
+      expect(result.balance.toNumber()).toBe(700);
+      expect(getRate).toHaveBeenCalledWith('UAH', 'EUR', expect.any(Date));
+      const [[{ data }]] = prisma.expense.create.mock.calls as [
+        [
+          {
+            data: {
+              categoryId?: string;
+              amount: Prisma.Decimal;
+              fxRate: Prisma.Decimal;
+              amountInPrimary: Prisma.Decimal;
+              occurredAt: Date;
+            };
+          },
+        ],
+      ];
+      expect(data).toMatchObject({
+        spaceId: 's1',
+        walletId: 'w1',
+        type: TransactionType.ADJUSTMENT,
+        walletCurrency: 'UAH',
+        note: 'Bank sync',
+        createdById: 'u1',
+      });
+      expect(data.categoryId).toBeUndefined();
+      expect(data.amount.toString()).toBe('-150');
+      expect(data.fxRate.toString()).toBe('0.02345679');
+      expect(data.amountInPrimary.toString()).toBe('-3.5185185');
+      expect(data.occurredAt.getTime()).toBeGreaterThanOrEqual(before);
+    });
+
+    it('adds nothing when the balance already matches', async () => {
+      const { service, prisma, getRate } = withBalance(150);
+
+      const result = await service.adjustBalance('s1', 'w1', 'u1', {
+        targetBalance: 850,
+      });
+
+      expect(result.balance.toNumber()).toBe(850);
+      expect(prisma.expense.create).not.toHaveBeenCalled();
+      expect(getRate).not.toHaveBeenCalled();
+    });
+
+    it('rejects an archived wallet before writing anything', async () => {
+      const { service, prisma } = buildService({
+        prisma: {
+          wallet: {
+            findUnique: vi
+              .fn()
+              .mockResolvedValue({ ...baseWallet, archived: true }),
+          },
+        },
+      });
+
+      await expect(
+        service.adjustBalance('s1', 'w1', 'u1', { targetBalance: 1 }),
+      ).rejects.toMatchObject({
+        status: HttpStatus.CONFLICT,
+        response: expect.objectContaining({
+          code: 'WALLET_ARCHIVED',
+        }) as unknown,
+      });
+      expect(prisma.expense.create).not.toHaveBeenCalled();
     });
   });
 

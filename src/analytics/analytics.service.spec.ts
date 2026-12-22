@@ -835,6 +835,37 @@ describe('AnalyticsService', () => {
       expect(lines[1]).toContain(",'+1+1,");
     });
 
+    it('writes an adjustment with no category and its negative amount as a number', async () => {
+      const { service } = buildService({
+        prisma: {
+          expense: {
+            findMany: vi.fn().mockResolvedValue([
+              expenseRow({
+                id: 'a1',
+                type: TransactionType.ADJUSTMENT,
+                amount: new Prisma.Decimal(-200.5),
+                amountInPrimary: new Prisma.Decimal(-200.5),
+                categoryId: null,
+                category: null,
+                note: '-2+3',
+              }),
+            ]),
+          },
+        },
+      });
+
+      const csv = await service.exportExpensesCsv('s1', {
+        from: '2026-06-01',
+        to: '2026-06-30',
+        tz: 'UTC',
+      });
+
+      const lines = csv.replace(/^\ufeff/, '').split('\r\n');
+      expect(lines[1]).toBe(
+        "2026-06-10,ADJUSTMENT,Cash,,-200.5,EUR,-200.5,EUR,'-2+3,Olena,,,",
+      );
+    });
+
     it('uses Uncategorized for expenses with no category', async () => {
       const { service } = buildService({
         prisma: {

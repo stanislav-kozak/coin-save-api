@@ -221,7 +221,11 @@ export class AnalyticsService {
   }
 
   private escapeCsvField(value: string): string {
-    const neutralized = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
+    // A plain negative number (an adjustment amount) is not a formula.
+    const neutralized =
+      /^[=+\-@\t\r]/.test(value) && !/^-\d+(\.\d+)?$/.test(value)
+        ? `'${value}`
+        : value;
     if (/[",\n\r]/.test(neutralized)) {
       return `"${neutralized.replace(/"/g, '""')}"`;
     }
@@ -485,9 +489,11 @@ export class AnalyticsService {
       toAmount: expense.toAmount,
       toWalletCurrency: expense.toWalletCurrency,
       categoryId: expense.categoryId,
-      // A transfer is not "uncategorized": it has no category at all.
+      // A transfer or an adjustment is not "uncategorized": it has no
+      // category at all.
       categoryName:
-        expense.type === TransactionType.TRANSFER
+        expense.type === TransactionType.TRANSFER ||
+        expense.type === TransactionType.ADJUSTMENT
           ? ''
           : (expense.category?.name ?? UNCATEGORIZED_NAME),
       createdById: expense.createdById,
