@@ -21,6 +21,7 @@ import { NotificationsModule } from './notifications/notifications.module';
 import { HealthModule } from './health/health.module';
 import { AiModule } from './ai/ai.module';
 import { OAuthModule } from './oauth/oauth.module';
+import { McpModule } from './mcp/mcp.module';
 
 @Module({
   imports: [
@@ -43,6 +44,7 @@ import { OAuthModule } from './oauth/oauth.module';
     HealthModule,
     AiModule,
     OAuthModule,
+    McpModule,
   ],
   controllers: [AppController],
   providers: [AppService, { provide: APP_GUARD, useClass: ThrottlerGuard }],

@@ -97,6 +97,11 @@
   `/oauth/consent?request=`, користувач обирає один простір; `OAuthGrant` = «підключений застосунок».
   Протокольні ендпоінти відповідають у форматі OAuth (`OAuthErrorFilter`) і виключені з OpenAPI;
   `/.well-known/oauth-*` Caddy переписує на `/api/.well-known/...`.
+- MCP (`src/mcp`, `POST /api/mcp`, Streamable HTTP, `@modelcontextprotocol/server` v2): без сесій, свіжий
+  `McpServer` на кожен запит, обслуговує і протокол 2026-07-28, і 2025-х років. Bearer-токен з OAuth вище
+  (без нього — 401 з `WWW-Authenticate: Bearer resource_metadata=...`); інструменти ті самі, що в асистента
+  (`src/space-tools/`), і в MCP усі виконуються одразу — підтвердження питає сам клієнт (`destructiveHint` на
+  баланс/дохід). Ключ AI-провайдера не потрібен, `AiRequest` не пишеться.
 - Глобально: префікс `/api`, `ValidationPipe({ whitelist, transform })`, `AppExceptionFilter`,
   `ThrottlerGuard` (100 запитів/хв). Коди помилок — `src/common/constants/error-codes.ts`.
 - Валюти: frankfurter (ECB) + другий провайдер для `UAH`/`RUB` — whitelist у
