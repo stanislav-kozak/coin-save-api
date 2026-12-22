@@ -8,6 +8,13 @@ app.coinsavekeeper.com {
 		reverse_proxy api:3000
 	}
 
+	# OAuth discovery for MCP clients (RFC 8414, RFC 9728) must sit at the
+	# origin root; the API serves it under its /api prefix.
+	handle /.well-known/oauth-* {
+		rewrite * /api{uri}
+		reverse_proxy api:3000
+	}
+
 	# Realtime (Socket.IO) lives on the API as well.
 	handle /socket.io/* {
 		reverse_proxy api:3000
