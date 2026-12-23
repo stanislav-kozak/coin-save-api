@@ -6,13 +6,7 @@ import {
   AiProvider,
 } from '@prisma/client';
 import { Transform } from 'class-transformer';
-import {
-  IsEnum,
-  IsOptional,
-  IsString,
-  MaxLength,
-  MinLength,
-} from 'class-validator';
+import { IsEnum, IsOptional, IsString, MaxLength } from 'class-validator';
 import {
   ApiDateTimeProperty,
   ApiDecimalProperty,
@@ -20,14 +14,17 @@ import {
 import { TimeZoneQuery } from '../../common/decorators/time-zone-query.decorator';
 
 export class AiAssistantMessageRequestDto {
-  @ApiProperty({ minLength: 1, maxLength: 2000 })
+  @ApiPropertyOptional({
+    maxLength: 2000,
+    description: 'The request; may be empty only when images are attached',
+  })
   @Transform(({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim() : value,
   )
+  @IsOptional()
   @IsString()
-  @MinLength(1)
   @MaxLength(2000)
-  content!: string;
+  content?: string;
 
   @TimeZoneQuery()
   tz?: string;
@@ -42,6 +39,23 @@ export class AiAssistantMessageRequestDto {
   @IsOptional()
   @IsEnum(AiProvider)
   provider?: AiProvider;
+}
+
+/**
+ * The same request as multipart/form-data, to attach photos (receipts):
+ * fields content, tz, provider as above, plus up to 3 files in images.
+ */
+export class AiAssistantMessageFormDto extends AiAssistantMessageRequestDto {
+  @ApiPropertyOptional({
+    type: 'array',
+    items: { type: 'string', format: 'binary' },
+    maxItems: 3,
+    description:
+      'JPEG, PNG, WebP or GIF, at most 5 MB each (convert HEIC to JPEG ' +
+      'first). Sent to the model only, never stored. Expenses read from ' +
+      'them come as cards to confirm.',
+  })
+  images?: unknown[];
 }
 
 /**
@@ -182,6 +196,12 @@ export class AiAssistantMessageDto {
 
   @ApiProperty({ description: 'Plain text' })
   content!: string;
+
+  @ApiProperty({
+    type: 'integer',
+    description: 'USER: photos that were attached (not kept, so not shown)',
+  })
+  imageCount!: number;
 
   @ApiProperty({ type: [AiAssistantActionDto] })
   actions!: AiAssistantActionDto[];

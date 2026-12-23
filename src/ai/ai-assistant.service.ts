@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
-import { HttpStatus, Injectable } from '@nestjs/common';
+import { BadRequestException, HttpStatus, Injectable } from '@nestjs/common';
+import type { MessageImage } from './receipt-images';
 import {
   AiActionStatus,
   AiActionType,
@@ -45,6 +46,8 @@ export interface AssistantMessageInput {
   userId: string;
   spaceId: string;
   content: string;
+  // Photos (receipts) for the model only; never stored.
+  images?: MessageImage[];
   tz?: string;
   provider?: AiProvider;
 }
@@ -63,13 +66,19 @@ const CONFIRMABLE: AiActionType[] = [
   AiActionType.ADD_INCOME,
   AiActionType.DELETE_CATEGORY,
   AiActionType.SET_SPACE_CURRENCY,
+  // Only when read from a photo; typed expenses are done at once.
+  AiActionType.ADD_EXPENSE,
 ];
 const TOOL_OF: Partial<Record<AiActionType, string>> = {
   [AiActionType.SET_BALANCE]: 'set_wallet_balance',
   [AiActionType.ADD_INCOME]: 'add_income',
   [AiActionType.DELETE_CATEGORY]: 'delete_category',
   [AiActionType.SET_SPACE_CURRENCY]: 'set_space_currency',
+  [AiActionType.ADD_EXPENSE]: 'add_expense',
 };
+// Tools that become proposals when the message carries photos: what the
+// model reads off a receipt can be wrong, so the user confirms it.
+const PROPOSED_FROM_PHOTOS = new Set(['add_expense']);
 
 interface ActionPayload {
   details: SpaceActionDetails;
@@ -96,6 +105,7 @@ export class AiAssistantService {
 
   /** Checks what can fail as a plain HTTP error; run() then streams. */
   async start(input: AssistantMessageInput) {
+    assertRequest(input);
     const credentials = await this.credentials(input);
     const timeZone = input.tz ?? DEFAULT_TIME_ZONE;
     const conversationId = randomUUID();
@@ -129,6 +139,7 @@ export class AiAssistantService {
   }
 
   async ask(input: AssistantMessageInput & { conversationId: string }) {
+    assertRequest(input);
     const conversation = await this.findConversation(
       input.userId,
       input.spaceId,
@@ -328,6 +339,7 @@ export class AiAssistantService {
     ) => Promise<void>;
   }): Promise<AiGenerateResult> {
     const { sink, input } = options;
+    const images = input.images ?? [];
     const ctx: SpaceToolContext = {
       spaceId: input.spaceId,
       userId: input.userId,
@@ -354,6 +366,7 @@ export class AiAssistantService {
           {
             role: AiMessageRole.USER,
             content: input.content,
+            imageCount: images.length,
             createdAt: new Date(now - 1),
           },
           {
@@ -368,7 +381,21 @@ export class AiAssistantService {
     };
 
     const messages: ModelMessage[] = options.history.map(toModelMessage);
-    messages.push({ role: 'user', content: input.content });
+    messages.push(
+      images.length
+        ? {
+            role: 'user',
+            content: [
+              { type: 'text', text: input.content || '(photos attached)' },
+              ...images.map((image) => ({
+                type: 'image' as const,
+                image: image.data,
+                mediaType: image.mediaType,
+              })),
+            ],
+          }
+        : { role: 'user', content: input.content },
+    );
 
     try {
       const result = await this.ai.stream({
@@ -380,12 +407,17 @@ export class AiAssistantService {
           overview.result,
           options.timeZone,
           languageName(user.locale),
+          images.length > 0,
         ),
         messages,
-        tools: this.tools(ctx, (row) => {
-          actions.push(row);
-          sink.action(toActionDto(toRow(row, messageId)));
-        }),
+        tools: this.tools(
+          ctx,
+          (row) => {
+            actions.push(row);
+            sink.action(toActionDto(toRow(row, messageId)));
+          },
+          images.length > 0,
+        ),
         maxSteps: MAX_STEPS,
         maxOutputTokens: MAX_OUTPUT_TOKENS,
         abortSignal: options.abortSignal,
@@ -407,6 +439,7 @@ export class AiAssistantService {
   private tools(
     ctx: SpaceToolContext,
     onAction: (row: Prisma.AiActionCreateWithoutMessageInput) => void,
+    fromPhotos: boolean,
   ): ToolSet {
     let changes = 0;
     const tools: ToolSet = {};
@@ -422,7 +455,10 @@ export class AiAssistantService {
             };
           }
           try {
-            if (definition.access === 'confirm') {
+            const propose =
+              definition.access === 'confirm' ||
+              (fromPhotos && PROPOSED_FROM_PHOTOS.has(definition.name));
+            if (propose) {
               const record = await definition.preview!(ctx, input);
               changes++;
               const id = randomUUID();
@@ -476,12 +512,22 @@ export class AiAssistantService {
   }
 }
 
+// Added when the user's message carries photos.
+const PHOTO_RULES = [
+  'The user attached photos, usually receipts. For each receipt read the shop, the date and the total, and the items.',
+  '- Group the items by the categories of the space (use find_expenses with the shop name to see where the user put it before) and call add_expense once per category: amount = the sum of its items, note = "<shop>: <main items>", date = the receipt date.',
+  "- The amounts must add up to the receipt total (discounts included). Use the receipt currency's wallet; with several fitting wallets and no hint (card/cash), ask which one instead of guessing.",
+  '- These expenses are only proposed: the user confirms each card. If a photo is not a receipt or is unreadable, say so and record nothing.',
+];
+
 export function assistantInstructions(
   overview: Record<string, unknown>,
   timeZone: string,
   language: string,
+  withPhotos = false,
 ): string {
   return [
+    ...(withPhotos ? PHOTO_RULES : []),
     'You are the CoinSave assistant: you set up and update the family budget space below for the user, with tools.',
     `Language: always reply in the language of the user's latest message (if unclear, in ${language}), even though these instructions and the data are in English. Write notes you pass to tools, and any names you make up, in that language too.`,
     'Done at once: add_expense, create_category, set_category_limit, set_category_archived, create_wallet, create_recurring_payment, rename_space.',
@@ -500,6 +546,12 @@ export function assistantInstructions(
     `Today and dates are in the ${timeZone} time zone.`,
     `Space data (JSON, as of this message): ${JSON.stringify(overview)}`,
   ].join('\n');
+}
+
+function assertRequest(input: AssistantMessageInput): void {
+  if (!input.content && !input.images?.length) {
+    throw new BadRequestException('Write a request or attach a photo');
+  }
 }
 
 function conversationNotFound(): AppException {
@@ -588,6 +640,7 @@ function toMessageDto(message: MessageRow): AiAssistantMessageDto {
     id: message.id,
     role: message.role,
     content: message.content,
+    imageCount: message.imageCount,
     actions: message.actions.map(toActionDto),
     createdAt: message.createdAt.toISOString(),
   };
@@ -613,7 +666,10 @@ function toConversationDto(
  */
 function toModelMessage(message: MessageRow): ModelMessage {
   if (message.role === AiMessageRole.USER) {
-    return { role: 'user', content: message.content };
+    const photos = message.imageCount
+      ? `\n[${message.imageCount} photo(s) were attached; they are not available anymore]`
+      : '';
+    return { role: 'user', content: message.content + photos };
   }
   const notes = message.actions.map((row) => {
     const action = toActionDto(row);
@@ -630,11 +686,13 @@ function toModelMessage(message: MessageRow): ModelMessage {
       .filter(([, v]) => v !== null && v !== undefined)
       .map(([k, v]) => `${k}: ${String(v)}`)
       .join(', ');
-    const state = CONFIRMABLE.includes(action.type)
-      ? action.status === AiActionStatus.APPLIED
-        ? 'confirmed by the user'
-        : 'proposed, not confirmed yet'
-      : 'done';
+    const proposed = (row.payload as unknown as ActionPayload).input;
+    const state =
+      action.status === AiActionStatus.PENDING
+        ? 'proposed, not confirmed yet'
+        : proposed !== undefined
+          ? 'confirmed by the user'
+          : 'done';
     return `- ${action.type} (${facts}): ${state}`;
   });
   return {

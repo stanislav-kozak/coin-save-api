@@ -584,6 +584,120 @@ describe('AI assistant (integration)', () => {
     expect(Number(card.body.balance)).toBe(220);
   });
 
+  it('reads a receipt photo into expense cards per category, confirmed by the user', async () => {
+    const agent = await signUp('receipt@example.com');
+    const space = await agent
+      .post('/api/spaces')
+      .send({ name: 'Home', locale: 'en' })
+      .expect(201);
+    const spaceId = space.body.id as string;
+    const currency = space.body.primaryCurrency as string;
+    await agent
+      .put('/api/ai/providers/OPENAI/key')
+      .send({ apiKey: 'sk-test-key-WXYZ' })
+      .expect(200);
+    const walletId = (
+      await agent
+        .post(`/api/spaces/${spaceId}/wallets`)
+        .send({ name: 'Card', currency, initialBalance: 1000 })
+        .expect(201)
+    ).body.id as string;
+    const category = (name: string) =>
+      prisma.category.findFirstOrThrow({ where: { spaceId, name } });
+    const [groceries, health] = await Promise.all([
+      category('Groceries'),
+      category('Health'),
+    ]);
+    const base = `/api/spaces/${spaceId}/ai/assistant/conversations`;
+    // A PNG header is enough: the bytes decide the type, not the name.
+    const png = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0,
+    ]);
+
+    // Not an image: refused before the model is called.
+    const notImage = await agent
+      .post(base)
+      .attach('images', Buffer.from('%PDF-1.7'), 'receipt.png')
+      .expect(400);
+    expect(notImage.body.code).toBe('AI_IMAGE_UNSUPPORTED');
+    const nothing = await agent.post(base).field('content', ' ').expect(400);
+    expect(nothing.body.code).toBe('VALIDATION_ERROR');
+
+    nextModel = mockModelStreaming([
+      {
+        toolCalls: [
+          {
+            name: 'add_expense',
+            input: {
+              walletId,
+              amount: 420,
+              categoryId: groceries.id,
+              note: 'Silpo: milk, bread',
+            },
+          },
+          {
+            name: 'add_expense',
+            input: {
+              walletId,
+              amount: 180,
+              categoryId: health.id,
+              note: 'Silpo: vitamins',
+            },
+          },
+        ],
+      },
+      { text: ['Two expenses from the receipt await confirmation.'] },
+    ]);
+    const events = await readEvents(
+      agent.post(base).field('tz', 'UTC').attach('images', png, 'receipt.png'),
+    );
+    const prompt = streamPromptText(nextModel, 0);
+    expect(prompt).toContain('image/png');
+    expect(prompt).toContain('attached photos');
+    const actions = events
+      .filter((e) => e.event === 'action')
+      .map((e) => e.data);
+    expect(actions).toEqual([
+      expect.objectContaining({
+        type: 'ADD_EXPENSE',
+        status: 'PENDING',
+        categoryName: 'Groceries',
+        amount: '420',
+        note: 'Silpo: milk, bread',
+      }),
+      expect.objectContaining({
+        type: 'ADD_EXPENSE',
+        status: 'PENDING',
+        categoryName: 'Health',
+        amount: '180',
+      }),
+    ]);
+    // Proposed only.
+    expect(await prisma.expense.count({ where: { spaceId } })).toBe(0);
+
+    const conversationId = events[0].data.conversationId as string;
+    await agent
+      .post(
+        `${base}/${conversationId}/actions/${actions[0].id as string}/apply`,
+      )
+      .expect(200);
+    const rows = await prisma.expense.findMany({ where: { spaceId } });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      type: 'EXPENSE',
+      categoryId: groceries.id,
+      note: 'Silpo: milk, bread',
+    });
+
+    // The photo is not kept: only how many there were.
+    const detail = await agent.get(`${base}/${conversationId}`).expect(200);
+    expect(detail.body.messages[0]).toMatchObject({
+      role: 'USER',
+      content: '',
+      imageCount: 1,
+    });
+  });
+
   it('keeps the chat when the model fails after making a change', async () => {
     const agent = await signUp('failing@example.com');
     const space = await agent
