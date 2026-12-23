@@ -122,6 +122,28 @@ const addIncomeInput = z.object({
   date: day.optional().describe('When it was received; default today'),
   note,
 });
+const addExpenseInput = z.object({
+  walletId: id,
+  amount: amount.describe('In the wallet currency'),
+  categoryId: id
+    .optional()
+    .describe('Best fitting category of the space; omit if none fits'),
+  date: day.optional().describe('When it was spent; default today'),
+  note,
+});
+const findExpensesInput = z.object({
+  text: z
+    .string()
+    .min(1)
+    .max(100)
+    .optional()
+    .describe('Part of the note, e.g. a shop name; case-insensitive'),
+  categoryId: id.optional(),
+  type: z.enum(['EXPENSE', 'INCOME']).optional(),
+  limit: z.number().int().min(1).max(50).default(20),
+});
+type EntryInput = z.infer<typeof addIncomeInput>;
+type EntryKind = 'EXPENSE' | 'INCOME';
 
 type WalletRow = {
   id: string;
@@ -281,8 +303,37 @@ export class SpaceToolsService {
         input: addIncomeInput,
         access: 'confirm',
         preview: (ctx, input) =>
-          this.previewIncome(ctx, addIncomeInput.parse(input)),
-        run: (ctx, input) => this.addIncome(ctx, addIncomeInput.parse(input)),
+          this.previewEntry(ctx, addIncomeInput.parse(input), 'INCOME'),
+        run: (ctx, input) =>
+          this.addEntry(ctx, addIncomeInput.parse(input), 'INCOME'),
+      },
+      {
+        name: 'add_expense',
+        title: 'Add an expense',
+        description:
+          'Records money spent from a wallet, today or on a past day, in a ' +
+          'category of the space. Pick the category the user would: use ' +
+          'find_expenses to see how similar spending (same shop or kind) ' +
+          'was categorized before.',
+        input: addExpenseInput,
+        access: 'write',
+        preview: (ctx, input) =>
+          this.previewEntry(ctx, addExpenseInput.parse(input), 'EXPENSE'),
+        run: (ctx, input) =>
+          this.addEntry(ctx, addExpenseInput.parse(input), 'EXPENSE'),
+      },
+      {
+        name: 'find_expenses',
+        title: 'Find past expenses',
+        description:
+          'Past expenses and income of the space, newest first: date, ' +
+          'amount, wallet, category, note. Filter by text in the note, ' +
+          'category or type. Use it to learn which category the user puts ' +
+          'similar spending in.',
+        input: findExpensesInput,
+        access: 'read',
+        run: (ctx, input) =>
+          this.findExpenses(ctx, findExpensesInput.parse(input)),
       },
     ];
   }
@@ -719,11 +770,13 @@ export class SpaceToolsService {
     });
   }
 
-  private async previewIncome(
+  /** Checks an income or expense and describes it; no writes. */
+  private async previewEntry(
     ctx: SpaceToolContext,
-    input: z.infer<typeof addIncomeInput>,
+    input: EntryInput,
+    type: EntryKind,
   ): Promise<SpaceActionRecord> {
-    const { dto, date } = await this.incomeDto(ctx, input);
+    const { dto, date } = await this.entryDto(ctx, input, type);
     const [wallet, category] = await Promise.all([
       this.findWallet(ctx.spaceId, dto.walletId),
       dto.categoryId ? this.findCategory(ctx.spaceId, dto.categoryId) : null,
@@ -736,42 +789,42 @@ export class SpaceToolsService {
         'Cannot use an archived category',
       );
     }
-    return incomeRecord(wallet, category, dto.amount, date);
+    return entryRecord(type, wallet, category, dto.amount, date, dto.note);
   }
 
-  private async addIncome(
+  private async addEntry(
     ctx: SpaceToolContext,
-    input: z.infer<typeof addIncomeInput>,
+    input: EntryInput,
+    type: EntryKind,
   ): Promise<SpaceToolOutcome> {
-    const { dto, date } = await this.incomeDto(ctx, input);
-    const income = await this.expenses.createExpense(
+    const record = await this.previewEntry(ctx, input, type);
+    const { dto } = await this.entryDto(ctx, input, type);
+    const entry = await this.expenses.createExpense(
       ctx.spaceId,
       ctx.userId,
       dto,
     );
     this.events.emitToSpace(ctx.spaceId, 'expense.changed', ctx.userId);
-    const [wallet, category] = await Promise.all([
-      this.findWallet(ctx.spaceId, dto.walletId),
-      dto.categoryId ? this.findCategory(ctx.spaceId, dto.categoryId) : null,
-    ]);
     return {
       result: {
-        income: {
-          id: income.id,
-          amount: dto.amount.toString(),
-          currency: wallet.currency,
-          wallet: wallet.name,
-          date,
+        [type === 'INCOME' ? 'income' : 'expense']: {
+          id: entry.id,
+          amount: record.details.amount,
+          currency: record.details.currency,
+          wallet: record.details.walletName,
+          category: record.details.categoryName,
+          date: record.details.date,
         },
       },
-      record: incomeRecord(wallet, category, dto.amount, date),
+      record,
     };
   }
 
   // A past day is booked at its local noon; today (or no date) at now.
-  private async incomeDto(
+  private async entryDto(
     ctx: SpaceToolContext,
-    input: z.infer<typeof addIncomeInput>,
+    input: EntryInput,
+    type: EntryKind,
   ) {
     const today = toZonedDate(new Date(), ctx.timeZone);
     const date = input.date ?? today;
@@ -779,7 +832,7 @@ export class SpaceToolsService {
       throw new AppException(
         ERROR_CODES.INVALID_OCCURRED_AT,
         HttpStatus.BAD_REQUEST,
-        'Income cannot be dated in the future',
+        `${type === 'INCOME' ? 'Income' : 'An expense'} cannot be dated in the future`,
       );
     }
     const occurredAt =
@@ -791,12 +844,52 @@ export class SpaceToolsService {
     const dto = await validateAs(CreateExpenseDto, {
       walletId: input.walletId,
       categoryId: input.categoryId,
-      type: 'INCOME',
+      type,
       amount: money(input.amount),
       occurredAt: occurredAt.toISOString(),
       note: input.note,
     });
     return { dto, date };
+  }
+
+  private async findExpenses(
+    ctx: SpaceToolContext,
+    input: z.infer<typeof findExpensesInput>,
+  ): Promise<SpaceToolOutcome> {
+    const rows = await this.prisma.expense.findMany({
+      where: {
+        spaceId: ctx.spaceId,
+        type: input.type ? input.type : { in: ['EXPENSE', 'INCOME'] },
+        ...(input.categoryId ? { categoryId: input.categoryId } : {}),
+        ...(input.text
+          ? { note: { contains: input.text, mode: 'insensitive' as const } }
+          : {}),
+      },
+      orderBy: { occurredAt: 'desc' },
+      take: input.limit,
+      select: {
+        type: true,
+        amount: true,
+        walletCurrency: true,
+        occurredAt: true,
+        note: true,
+        wallet: { select: { name: true } },
+        category: { select: { name: true } },
+      },
+    });
+    return {
+      result: {
+        expenses: rows.map((r) => ({
+          date: toZonedDate(r.occurredAt, ctx.timeZone),
+          type: r.type,
+          amount: r.amount.toString(),
+          currency: r.walletCurrency,
+          wallet: r.wallet.name,
+          category: r.category?.name ?? null,
+          note: r.note,
+        })),
+      },
+    };
   }
 
   private async role(ctx: SpaceToolContext): Promise<Role> {
@@ -903,14 +996,17 @@ function balanceRecord(
   };
 }
 
-function incomeRecord(
+function entryRecord(
+  type: EntryKind,
   wallet: WalletRow,
   category: { id: string; name: string } | null,
   amount: number,
   date: string,
+  note: string | undefined,
 ): SpaceActionRecord {
   return {
-    type: AiActionType.ADD_INCOME,
+    type:
+      type === 'INCOME' ? AiActionType.ADD_INCOME : AiActionType.ADD_EXPENSE,
     walletId: wallet.id,
     categoryId: category?.id ?? null,
     details: {
@@ -920,7 +1016,8 @@ function incomeRecord(
       amount: amount.toString(),
       currency: wallet.currency,
       date,
-      transactionType: 'INCOME',
+      transactionType: type,
+      note: note ?? null,
     },
   };
 }

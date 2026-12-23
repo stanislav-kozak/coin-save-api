@@ -175,11 +175,13 @@ describe('MCP server (integration)', () => {
       list.result.tools.map((t) => [t.name, t.annotations]),
     );
     expect(Object.keys(tools).sort()).toEqual([
+      'add_expense',
       'add_income',
       'create_category',
       'create_recurring_payment',
       'create_wallet',
       'delete_category',
+      'find_expenses',
       'get_space_overview',
       'rename_space',
       'set_category_archived',
@@ -230,7 +232,7 @@ describe('MCP server (integration)', () => {
     );
     try {
       const { tools } = await client.listTools();
-      expect(tools).toHaveLength(11);
+      expect(tools).toHaveLength(13);
 
       const overview = await client.callTool({
         name: 'get_space_overview',
@@ -254,6 +256,22 @@ describe('MCP server (integration)', () => {
         .get(`/api/spaces/${spaceId}/wallets/${walletId}`)
         .expect(200);
       expect(Number(card.body.balance)).toBe(250);
+
+      // An expense is recorded at once and found again by its note.
+      const spent = await client.callTool({
+        name: 'add_expense',
+        arguments: { walletId, amount: 42.5, note: 'Silpo groceries' },
+      });
+      expect(spent.isError).toBeFalsy();
+      const found = await client.callTool({
+        name: 'find_expenses',
+        arguments: { text: 'silpo' },
+      });
+      expect(found.structuredContent).toMatchObject({
+        expenses: [
+          { type: 'EXPENSE', amount: '42.5', note: 'Silpo groceries' },
+        ],
+      });
 
       const missing = await client.callTool({
         name: 'add_income',

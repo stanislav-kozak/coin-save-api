@@ -2,6 +2,7 @@ import { execSync } from 'child_process';
 import { randomBytes } from 'crypto';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { ThrottlerStorage, ThrottlerStorageService } from '@nestjs/throttler';
 import cookieParser from 'cookie-parser';
 import type { MockLanguageModelV4 } from 'ai/test';
 import {
@@ -80,6 +81,12 @@ describe('AI assistant (integration)', () => {
   afterAll(async () => {
     await app.close();
     await container.stop();
+  });
+
+  // Each test signs up its own user: keep earlier tests' signups from
+  // tripping the per-IP auth rate limit (5/min).
+  beforeEach(() => {
+    app.get<ThrottlerStorageService>(ThrottlerStorage).storage.clear();
   });
 
   async function signUp(email: string) {
@@ -503,6 +510,78 @@ describe('AI assistant (integration)', () => {
     expect(
       await prisma.space.findUniqueOrThrow({ where: { id: spaceId } }),
     ).toMatchObject({ name: 'Family', primaryCurrency: target });
+  });
+
+  it('records an expense at once in the category used for similar spending', async () => {
+    const agent = await signUp('expense@example.com');
+    const space = await agent
+      .post('/api/spaces')
+      .send({ name: 'Home', locale: 'en' })
+      .expect(201);
+    const spaceId = space.body.id as string;
+    const currency = space.body.primaryCurrency as string;
+    await agent
+      .put('/api/ai/providers/OPENAI/key')
+      .send({ apiKey: 'sk-test-key-WXYZ' })
+      .expect(200);
+    const walletId = (
+      await agent
+        .post(`/api/spaces/${spaceId}/wallets`)
+        .send({ name: 'Card', currency, initialBalance: 500 })
+        .expect(201)
+    ).body.id as string;
+    const groceries = await prisma.category.findFirstOrThrow({
+      where: { spaceId, name: 'Groceries' },
+    });
+    await agent
+      .post(`/api/spaces/${spaceId}/expenses`)
+      .send({
+        walletId,
+        categoryId: groceries.id,
+        type: 'EXPENSE',
+        amount: 30,
+        occurredAt: new Date(Date.now() - 86_400_000).toISOString(),
+        note: 'Silpo',
+      })
+      .expect(201);
+    const base = `/api/spaces/${spaceId}/ai/assistant/conversations`;
+
+    nextModel = mockModelStreaming([
+      { toolCalls: [{ name: 'find_expenses', input: { text: 'silpo' } }] },
+      {
+        toolCalls: [
+          {
+            name: 'add_expense',
+            input: {
+              walletId,
+              amount: 250,
+              categoryId: groceries.id,
+              note: 'Silpo',
+            },
+          },
+        ],
+      },
+      { text: ['Recorded 250 in Groceries.'] },
+    ]);
+    const events = await readEvents(
+      agent.post(base).send({ content: 'I spent 250 at Silpo' }),
+    );
+    // The model saw how Silpo was categorized before.
+    expect(streamPromptText(nextModel, 1)).toMatch(/Groceries.{0,40}Silpo/);
+    const action = events.find((e) => e.event === 'action')!.data;
+    expect(action).toMatchObject({
+      type: 'ADD_EXPENSE',
+      status: 'APPLIED',
+      walletId,
+      categoryName: 'Groceries',
+      amount: '250',
+      transactionType: 'EXPENSE',
+      note: 'Silpo',
+    });
+    const card = await agent
+      .get(`/api/spaces/${spaceId}/wallets/${walletId}`)
+      .expect(200);
+    expect(Number(card.body.balance)).toBe(220);
   });
 
   it('keeps the chat when the model fails after making a change', async () => {

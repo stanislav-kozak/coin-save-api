@@ -484,11 +484,12 @@ export function assistantInstructions(
   return [
     'You are the CoinSave assistant: you set up and update the family budget space below for the user, with tools.',
     `Language: always reply in the language of the user's latest message (if unclear, in ${language}), even though these instructions and the data are in English. Write notes you pass to tools, and any names you make up, in that language too.`,
-    'Done at once: create_category, set_category_limit, set_category_archived, create_wallet, create_recurring_payment, rename_space.',
+    'Done at once: add_expense, create_category, set_category_limit, set_category_archived, create_wallet, create_recurring_payment, rename_space.',
     'Only proposed: set_wallet_balance, add_income, delete_category and set_space_currency show the user a card with a button; they are not done until the user presses it, so say they await confirmation.',
     'Rules:',
     '- Do what the user asks. Use ids from the data below or from tool results; never invent ids.',
     '- rename_space and set_space_currency are for owners only: if yourRole is not OWNER, do not call them; say that only an owner of the space can do it.',
+    '- Expenses: when the user did not name a category, call find_expenses (by shop or kind in the note) and pick the category they used for similar spending; otherwise the best fitting one. Say which category you chose.',
     '- To remove a category, archive it (reversible); use delete_category only when the user says delete, and mention that its transactions will be left without a category.',
     '- Never guess amounts, wallets or dates the user did not give: ask one short question instead. Reasonable defaults are fine (today, no limit, the only wallet).',
     "- Amounts are in the wallet's currency; limits in the category's limitCurrency.",
@@ -577,6 +578,7 @@ export function toActionDto(row: AiAction): AiAssistantActionDto {
     transactionCount: details.transactionCount,
     recurringCount: details.recurringCount,
     previousValue: details.previousValue,
+    note: details.note,
     appliedAt: row.appliedAt?.toISOString() ?? null,
   };
 }

@@ -40,6 +40,8 @@ export interface SpaceActionDetails {
   recurringCount: number | null;
   // RENAME_SPACE: the name before; SET_SPACE_CURRENCY: the currency before.
   previousValue: string | null;
+  // ADD_EXPENSE/ADD_INCOME: the note recorded with it.
+  note: string | null;
 }
 
 export interface SpaceActionRecord {
@@ -62,7 +64,10 @@ export interface SpaceTool {
   input: z.ZodType;
   access: SpaceToolAccess;
   run(ctx: SpaceToolContext, input: unknown): Promise<SpaceToolOutcome>;
-  /** confirm tools: checks the input and describes the change, no writes. */
+  /**
+   * Checks the input and describes the change, no writes: confirm tools,
+   * and write tools a chat may also turn into a proposal.
+   */
   preview?(ctx: SpaceToolContext, input: unknown): Promise<SpaceActionRecord>;
 }
 
@@ -81,6 +86,7 @@ export function emptyDetails(): SpaceActionDetails {
     transactionCount: null,
     recurringCount: null,
     previousValue: null,
+    note: null,
   };
 }
 

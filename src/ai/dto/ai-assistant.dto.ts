@@ -47,7 +47,7 @@ export class AiAssistantMessageRequestDto {
 /**
  * A change the assistant made (status APPLIED: CREATE_CATEGORY,
  * CREATE_WALLET, CREATE_RECURRING, SET_LIMIT, ARCHIVE_CATEGORY,
- * UNARCHIVE_CATEGORY, RENAME_SPACE) or proposes (PENDING until applied:
+ * UNARCHIVE_CATEGORY, RENAME_SPACE, ADD_EXPENSE) or proposes (PENDING until applied:
  * SET_BALANCE, ADD_INCOME, DELETE_CATEGORY, SET_SPACE_CURRENCY). Fields that don't apply are null.
  */
 export class AiAssistantActionDto {
@@ -98,7 +98,7 @@ export class AiAssistantActionDto {
     nullable: true,
     description:
       'SET_LIMIT/CREATE_CATEGORY: limit; CREATE_WALLET: initial balance; ' +
-      'SET_BALANCE: target balance; ADD_INCOME/CREATE_RECURRING: amount',
+      'SET_BALANCE: target balance; ADD_INCOME/ADD_EXPENSE/CREATE_RECURRING: amount',
   })
   amount!: string | null;
 
@@ -115,7 +115,8 @@ export class AiAssistantActionDto {
     type: String,
     nullable: true,
     example: '2026-12-22',
-    description: 'ADD_INCOME: day received; CREATE_RECURRING: start date',
+    description:
+      'ADD_INCOME/ADD_EXPENSE: the day; CREATE_RECURRING: start date',
   })
   date!: string | null;
 
@@ -130,7 +131,8 @@ export class AiAssistantActionDto {
     type: String,
     enum: ['EXPENSE', 'INCOME'],
     nullable: true,
-    description: 'CREATE_RECURRING: expense or income; ADD_INCOME: INCOME',
+    description:
+      'CREATE_RECURRING: expense or income; ADD_INCOME: INCOME; ADD_EXPENSE: EXPENSE',
   })
   transactionType!: 'EXPENSE' | 'INCOME' | null;
 
@@ -159,6 +161,13 @@ export class AiAssistantActionDto {
       'SET_SPACE_CURRENCY: the currency before (the new one is in currency)',
   })
   previousValue!: string | null;
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    description: 'ADD_EXPENSE/ADD_INCOME: the note recorded with it',
+  })
+  note!: string | null;
 
   @ApiDateTimeProperty({ nullable: true })
   appliedAt!: string | null;

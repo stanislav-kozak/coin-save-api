@@ -418,6 +418,7 @@ enum AiActionType {
   DELETE_CATEGORY // assistant: proposed, applied by the user
   RENAME_SPACE // assistant: done (owners only)
   SET_SPACE_CURRENCY // assistant: proposed, applied by the user (owners only)
+  ADD_EXPENSE // assistant: done
 }
 
 enum AiActionStatus {
