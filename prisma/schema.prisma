@@ -398,6 +398,8 @@ model AiMessage {
   conversation   AiConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   role           AiMessageRole
   content        String
+  // Photos sent with a USER message; the photos themselves are not kept.
+  imageCount     Int            @default(0)
   createdAt      DateTime       @default(now())
 
   actions AiAction[]

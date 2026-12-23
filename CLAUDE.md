@@ -89,6 +89,9 @@
   чат на дашборді, що змінює простір інструментами з `src/space-tools/` (спільні з майбутнім MCP).
   Витрати (`add_expense`; категорію модель підбирає за `find_expenses` — як користувач розносив схожі), створення категорій/гаманців/регулярних платежів, ліміти, архівування категорій і назва простору — одразу (`AiAction` APPLIED);
   `set_wallet_balance`/`add_income`/`delete_category`/`set_space_currency` — лише пропозиція (PENDING → `.../actions/:id/apply`).
+  Фото чеків: повідомлення асистента може бути `multipart/form-data` з до 3 зображень (`images`, JPEG/PNG/WebP/GIF за байтами,
+  ≤5 МБ, у пам'яті) — фото йдуть лише в модель і не зберігаються (`AiMessage.imageCount`); `add_expense` з фото —
+  пропозиція (картка на категорію), а не одразу.
   `rename_space`/`set_space_currency` — лише для OWNER (перевірка в самому інструменті, як `SpaceOwnerGuard`; і в MCP теж).
   Інструмент валідує вхід DTO відповідного ендпоінту (`validateAs`) і йде через ті самі сервіси та
   realtime-події. Ollama для асистента не підтримується (`AI_PROVIDER_TOOLS_UNSUPPORTED`).

@@ -10,9 +10,14 @@ import {
   Post,
   Req,
   Res,
+  UploadedFiles,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FilesInterceptor } from '@nestjs/platform-express';
 import {
+  ApiBody,
+  ApiConsumes,
   ApiExtraModels,
   ApiNoContentResponse,
   ApiOkResponse,
@@ -35,8 +40,15 @@ import {
   AiAssistantActionDto,
   AiAssistantConversationDetailDto,
   AiAssistantConversationDto,
+  AiAssistantMessageFormDto,
   AiAssistantMessageRequestDto,
 } from './dto/ai-assistant.dto';
+import {
+  IMAGE_UPLOAD_OPTIONS,
+  MAX_IMAGES,
+  toMessageImages,
+  type UploadedImage,
+} from './receipt-images';
 import {
   AiStreamStartEventDto,
   AiStreamTextEventDto,
@@ -64,11 +76,14 @@ const STREAM_ERRORS = [
   'AI_PROVIDER_NOT_CONFIGURED',
   'AI_PROVIDER_KEY_NOT_FOUND',
   'AI_PROVIDER_TOOLS_UNSUPPORTED',
+  'AI_IMAGE_UNSUPPORTED',
 ] as const;
 
 @Controller('spaces/:spaceId/ai/assistant/conversations')
 @UseGuards(JwtAuthGuard, SpaceMemberGuard)
 @ApiExtraModels(
+  // The JSON body; documented requests use its multipart form below.
+  AiAssistantMessageRequestDto,
   AiStreamStartEventDto,
   AiStreamTextEventDto,
   AiAssistantActionDto,
@@ -88,6 +103,10 @@ export class AiAssistantController {
     summary: 'Start an assistant chat with a first request',
     description: STREAM_DESCRIPTION,
   })
+  @UseInterceptors(FilesInterceptor('images', MAX_IMAGES, IMAGE_UPLOAD_OPTIONS))
+  @ApiConsumes('application/json', 'multipart/form-data')
+  @ApiBody({ type: AiAssistantMessageFormDto })
+  @ApiErrorResponse(HttpStatus.PAYLOAD_TOO_LARGE, 'HTTP_ERROR')
   @ApiProduces('text/event-stream')
   @ApiOkResponse({
     description: 'Server-sent events, see the description',
@@ -98,13 +117,15 @@ export class AiAssistantController {
     @CurrentUser() user: AuthenticatedUser,
     @Param('spaceId') spaceId: string,
     @Body() dto: AiAssistantMessageRequestDto,
+    @UploadedFiles() files: UploadedImage[] | undefined,
     @Req() req: Request,
     @Res() res: Response,
   ): Promise<void> {
     const prepared = await this.assistant.start({
       userId: user.id,
       spaceId,
-      content: dto.content,
+      content: dto.content ?? '',
+      images: toMessageImages(files),
       tz: dto.tz,
       provider: dto.provider,
     });
@@ -149,6 +170,10 @@ export class AiAssistantController {
     summary: 'Send the next request in the chat',
     description: STREAM_DESCRIPTION,
   })
+  @UseInterceptors(FilesInterceptor('images', MAX_IMAGES, IMAGE_UPLOAD_OPTIONS))
+  @ApiConsumes('application/json', 'multipart/form-data')
+  @ApiBody({ type: AiAssistantMessageFormDto })
+  @ApiErrorResponse(HttpStatus.PAYLOAD_TOO_LARGE, 'HTTP_ERROR')
   @ApiProduces('text/event-stream')
   @ApiOkResponse({
     description: 'Server-sent events, see the description',
@@ -161,6 +186,7 @@ export class AiAssistantController {
     @Param('spaceId') spaceId: string,
     @Param('conversationId') conversationId: string,
     @Body() dto: AiAssistantMessageRequestDto,
+    @UploadedFiles() files: UploadedImage[] | undefined,
     @Req() req: Request,
     @Res() res: Response,
   ): Promise<void> {
@@ -168,7 +194,8 @@ export class AiAssistantController {
       userId: user.id,
       spaceId,
       conversationId,
-      content: dto.content,
+      content: dto.content ?? '',
+      images: toMessageImages(files),
       tz: dto.tz,
       provider: dto.provider,
     });
@@ -179,7 +206,8 @@ export class AiAssistantController {
   @Post(':conversationId/actions/:actionId/apply')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
-    summary: 'Confirm a proposed change (SET_BALANCE, ADD_INCOME)',
+    summary:
+      'Confirm a proposed change (SET_BALANCE, ADD_INCOME, ADD_EXPENSE from a photo, DELETE_CATEGORY, SET_SPACE_CURRENCY)',
   })
   @ApiOkResponse({ type: AiAssistantActionDto })
   @ApiErrorResponse(HttpStatus.BAD_REQUEST, 'VALIDATION_ERROR')
