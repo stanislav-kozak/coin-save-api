@@ -547,7 +547,7 @@ describe('AI assistant (integration)', () => {
     const base = `/api/spaces/${spaceId}/ai/assistant/conversations`;
 
     nextModel = mockModelStreaming([
-      { toolCalls: [{ name: 'find_expenses', input: { text: 'silpo' } }] },
+      { toolCalls: [{ name: 'category_hints', input: { text: 'silpo' } }] },
       {
         toolCalls: [
           {
@@ -566,8 +566,10 @@ describe('AI assistant (integration)', () => {
     const events = await readEvents(
       agent.post(base).send({ content: 'I spent 250 at Silpo' }),
     );
-    // The model saw how Silpo was categorized before.
-    expect(streamPromptText(nextModel, 1)).toMatch(/Groceries.{0,40}Silpo/);
+    // The model saw where Silpo went before: counts, not transactions.
+    const hinted = streamPromptText(nextModel, 1);
+    expect(hinted).toMatch(/category.{0,6}Groceries.{0,40}count.{0,4}1/);
+    expect(hinted).not.toContain('occurredAt');
     const action = events.find((e) => e.event === 'action')!.data;
     expect(action).toMatchObject({
       type: 'ADD_EXPENSE',
@@ -654,9 +656,11 @@ describe('AI assistant (integration)', () => {
     const prompt = streamPromptText(nextModel, 0);
     expect(prompt).toContain('image/png');
     expect(prompt).toContain('attached photos');
+    // Tools of one step run concurrently: order by amount.
     const actions = events
       .filter((e) => e.event === 'action')
-      .map((e) => e.data);
+      .map((e) => e.data)
+      .sort((x, y) => Number(y.amount) - Number(x.amount));
     expect(actions).toEqual([
       expect.objectContaining({
         type: 'ADD_EXPENSE',

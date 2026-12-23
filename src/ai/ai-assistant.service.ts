@@ -515,7 +515,7 @@ export class AiAssistantService {
 // Added when the user's message carries photos.
 const PHOTO_RULES = [
   'The user attached photos, usually receipts. For each receipt read the shop, the date and the total, and the items.',
-  '- Group the items by the categories of the space (use find_expenses with the shop name to see where the user put it before) and call add_expense once per category: amount = the sum of its items, note = "<shop>: <main items>", date = the receipt date.',
+  '- Group the items by the categories of the space (call category_hints with the shop name to see where the user put it before) and call add_expense once per category: amount = the sum of its items, note = "<shop>: <main items>", date = the receipt date.',
   "- The amounts must add up to the receipt total (discounts included). Use the receipt currency's wallet; with several fitting wallets and no hint (card/cash), ask which one instead of guessing.",
   '- These expenses are only proposed: the user confirms each card. If a photo is not a receipt or is unreadable, say so and record nothing.',
 ];
@@ -535,7 +535,7 @@ export function assistantInstructions(
     'Rules:',
     '- Do what the user asks. Use ids from the data below or from tool results; never invent ids.',
     '- rename_space and set_space_currency are for owners only: if yourRole is not OWNER, do not call them; say that only an owner of the space can do it.',
-    '- Expenses: when the user did not name a category, call find_expenses (by shop or kind in the note) and pick the category they used for similar spending; otherwise the best fitting one. Say which category you chose.',
+    '- Expenses: when the user did not name a category, call category_hints (shop or kind) and pick the category they used most for it; otherwise the best fitting one. Say which category you chose.',
     '- To remove a category, archive it (reversible); use delete_category only when the user says delete, and mention that its transactions will be left without a category.',
     '- Never guess amounts, wallets or dates the user did not give: ask one short question instead. Reasonable defaults are fine (today, no limit, the only wallet).',
     "- Amounts are in the wallet's currency; limits in the category's limitCurrency.",
