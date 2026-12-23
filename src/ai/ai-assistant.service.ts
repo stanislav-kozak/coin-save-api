@@ -304,6 +304,7 @@ export class AiAssistantService {
       where: { id: action.id },
       data: {
         payload: { ...payload, details } as unknown as Prisma.InputJsonValue,
+        ...(record?.expenseId ? { expenseId: record.expenseId } : {}),
       },
     });
     return toActionDto(updated);
@@ -465,10 +466,12 @@ export class AiAssistantService {
               onAction(
                 toCreateInput(id, record, AiActionStatus.PENDING, input),
               );
+              // What the card says, so the reply describes the same.
               return {
                 status: 'proposed',
                 message:
                   'Shown to the user as a card to confirm; not done until they do',
+                card: cardSummary(record),
               };
             }
             const outcome = await definition.run(ctx, input);
@@ -482,7 +485,10 @@ export class AiAssistantService {
                 ),
               );
             }
-            return outcome.result;
+            // Done: what was recorded, for the reply to match.
+            return outcome.record
+              ? { ...outcome.result, recorded: cardSummary(outcome.record) }
+              : outcome.result;
           } catch (error) {
             const toolError = toToolError(error);
             if (toolError) return toolError;
@@ -533,7 +539,9 @@ export function assistantInstructions(
     'Done at once: add_expense, create_category, set_category_limit, set_category_archived, create_wallet, create_recurring_payment, rename_space.',
     'Only proposed: set_wallet_balance, add_income, delete_category and set_space_currency show the user a card with a button; they are not done until the user presses it, so say they await confirmation.',
     'Rules:',
-    '- Do what the user asks. Use ids from the data below or from tool results; never invent ids.',
+    '- Do what the user asks. Use ids from the data below or from tool results; never invent ids. For a category, prefer passing its exact name (category) to an id.',
+    '- When you describe a change, use the category, amount and wallet in the tool result (recorded / card), not what you meant to pass.',
+    '- If no category of the space fits, leave the category out (the expense stays uncategorized) and say so; never use an unrelated category.',
     '- rename_space and set_space_currency are for owners only: if yourRole is not OWNER, do not call them; say that only an owner of the space can do it.',
     '- Expenses: when the user did not name a category, call category_hints (shop or kind) and pick the category they used most for it; otherwise the best fitting one. Say which category you chose.',
     '- To remove a category, archive it (reversible); use delete_category only when the user says delete, and mention that its transactions will be left without a category.',
@@ -546,6 +554,22 @@ export function assistantInstructions(
     `Today and dates are in the ${timeZone} time zone.`,
     `Space data (JSON, as of this message): ${JSON.stringify(overview)}`,
   ].join('\n');
+}
+
+function cardSummary(record: SpaceActionRecord) {
+  const d = record.details;
+  return Object.fromEntries(
+    Object.entries({
+      type: record.type,
+      name: d.name,
+      wallet: d.walletName,
+      category: d.categoryName,
+      amount: d.amount,
+      currency: d.currency,
+      date: d.date,
+      note: d.note,
+    }).filter(([, v]) => v !== null && v !== undefined),
+  );
 }
 
 function assertRequest(input: AssistantMessageInput): void {
@@ -585,6 +609,9 @@ function toCreateInput(
     ...(record.categoryId
       ? { category: { connect: { id: record.categoryId } } }
       : {}),
+    ...(record.expenseId
+      ? { expense: { connect: { id: record.expenseId } } }
+      : {}),
   };
 }
 
@@ -600,6 +627,7 @@ function toRow(
     status: input.status!,
     walletId: input.wallet?.connect?.id ?? null,
     categoryId: input.category?.connect?.id ?? null,
+    expenseId: input.expense?.connect?.id ?? null,
     categoryName: input.categoryName ?? null,
     reason: null,
     payload: input.payload as Prisma.JsonValue,
@@ -617,6 +645,7 @@ export function toActionDto(row: AiAction): AiAssistantActionDto {
     status: row.status,
     walletId: row.walletId,
     categoryId: row.categoryId,
+    expenseId: row.expenseId,
     recurringId: details.recurringId,
     name: details.name,
     walletName: details.walletName,

@@ -117,7 +117,7 @@ describe('AiAssistantService', () => {
     await prepared.run(sink);
 
     expect(toolResults.slice(0, 10)).toEqual(
-      Array.from({ length: 10 }, () => ({ ok: true })),
+      Array.from({ length: 10 }, () => expect.objectContaining({ ok: true })),
     );
     expect(toolResults[10]).toMatchObject({ error: 'TOO_MANY_CHANGES' });
     expect(sink.action).toHaveBeenCalledTimes(10);

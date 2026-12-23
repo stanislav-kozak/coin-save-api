@@ -533,6 +533,9 @@ describe('AI assistant (integration)', () => {
     const groceries = await prisma.category.findFirstOrThrow({
       where: { spaceId, name: 'Groceries' },
     });
+    const health = await prisma.category.findFirstOrThrow({
+      where: { spaceId, name: 'Health' },
+    });
     await agent
       .post(`/api/spaces/${spaceId}/expenses`)
       .send({
@@ -550,13 +553,24 @@ describe('AI assistant (integration)', () => {
       { toolCalls: [{ name: 'category_hints', input: { text: 'silpo' } }] },
       {
         toolCalls: [
+          // By name, as models get names right.
           {
             name: 'add_expense',
             input: {
               walletId,
               amount: 250,
-              categoryId: groceries.id,
+              category: 'groceries',
               note: 'Silpo',
+            },
+          },
+          // A mixed-up id is caught, not booked in an unrelated category.
+          {
+            name: 'add_expense',
+            input: {
+              walletId,
+              amount: 99,
+              category: 'Groceries',
+              categoryId: health.id,
             },
           },
         ],
@@ -570,6 +584,11 @@ describe('AI assistant (integration)', () => {
     const hinted = streamPromptText(nextModel, 1);
     expect(hinted).toMatch(/category.{0,6}Groceries.{0,40}count.{0,4}1/);
     expect(hinted).not.toContain('occurredAt');
+    // The reply is written from what was recorded; the mix-up is an error.
+    const afterAdd = streamPromptText(nextModel, 2);
+    expect(afterAdd).toMatch(/recorded.{0,80}category.{0,6}Groceries/);
+    expect(afterAdd).toContain('pass one of them');
+    expect(events.filter((e) => e.event === 'action')).toHaveLength(1);
     const action = events.find((e) => e.event === 'action')!.data;
     expect(action).toMatchObject({
       type: 'ADD_EXPENSE',
@@ -580,6 +599,11 @@ describe('AI assistant (integration)', () => {
       transactionType: 'EXPENSE',
       note: 'Silpo',
     });
+    // Linked to the expense, for "open" or "undo" in the card.
+    const recorded = await prisma.expense.findFirstOrThrow({
+      where: { spaceId, amount: 250 },
+    });
+    expect(action.expenseId).toBe(recorded.id);
     const card = await agent
       .get(`/api/spaces/${spaceId}/wallets/${walletId}`)
       .expect(200);
@@ -679,14 +703,31 @@ describe('AI assistant (integration)', () => {
     // Proposed only.
     expect(await prisma.expense.count({ where: { spaceId } })).toBe(0);
 
+    // The model's reply sees what each card says.
+    expect(streamPromptText(nextModel, 1)).toMatch(
+      /card.{0,80}category.{0,6}Health/,
+    );
+
     const conversationId = events[0].data.conversationId as string;
-    await agent
+    const applied = await agent
       .post(
         `${base}/${conversationId}/actions/${actions[0].id as string}/apply`,
       )
       .expect(200);
     const rows = await prisma.expense.findMany({ where: { spaceId } });
     expect(rows).toHaveLength(1);
+    expect(applied.body.expenseId).toBe(rows[0].id);
+    expect(actions[1].expenseId).toBeNull();
+    // Deleting the expense unlinks the card.
+    await agent
+      .delete(`/api/spaces/${spaceId}/expenses/${rows[0].id}`)
+      .expect(204);
+    const after = await agent.get(`${base}/${conversationId}`).expect(200);
+    expect(
+      (
+        after.body.messages[1].actions as { id: string; expenseId: unknown }[]
+      ).find((a) => a.id === actions[0].id)!.expenseId,
+    ).toBeNull();
     expect(rows[0]).toMatchObject({
       type: 'EXPENSE',
       categoryId: groceries.id,

@@ -226,6 +226,8 @@ model Expense {
   recurringId String?
   recurring   RecurringTransaction? @relation(fields: [recurringId], references: [id], onDelete: SetNull)
 
+  aiActions AiAction[]
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -440,6 +442,10 @@ model AiAction {
   category     Category?      @relation(fields: [categoryId], references: [id], onDelete: SetNull)
   walletId     String?
   wallet       Wallet?        @relation(fields: [walletId], references: [id], onDelete: SetNull)
+  // ADD_EXPENSE/ADD_INCOME: the transaction recorded; null until applied
+  // and once deleted.
+  expenseId    String?
+  expense      Expense?       @relation(fields: [expenseId], references: [id], onDelete: SetNull)
   // Advisor SET_LIMIT: { monthlyLimit, currency, previousLimit }
   // SPLIT_CATEGORY: { currency, categories: [{ name, monthlyLimit }] }
   // Assistant: { details } (what the card shows) and, for a proposed
@@ -455,6 +461,7 @@ model AiAction {
 
   @@index([messageId])
   @@index([walletId])
+  @@index([expenseId])
 }
 
 // ── OAuth 2.1 (MCP clients: claude.ai, Claude Desktop, Cursor...) ──

@@ -91,6 +91,15 @@ export class AiAssistantActionDto {
   @ApiProperty({
     type: String,
     nullable: true,
+    description:
+      'ADD_EXPENSE/ADD_INCOME: the transaction recorded; null while ' +
+      'proposed and once it is deleted',
+  })
+  expenseId!: string | null;
+
+  @ApiProperty({
+    type: String,
+    nullable: true,
     description: 'CREATE_RECURRING: the payment created',
   })
   recurringId!: string | null;
