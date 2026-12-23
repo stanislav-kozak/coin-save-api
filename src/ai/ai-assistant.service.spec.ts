@@ -1,7 +1,10 @@
 import { AiActionType, AiProvider } from '@prisma/client';
 import { z } from 'zod';
 import type { ToolSet } from 'ai';
-import { AiAssistantService } from './ai-assistant.service';
+import {
+  AiAssistantService,
+  assistantInstructions,
+} from './ai-assistant.service';
 import type { SpaceTool } from '../space-tools/space-tool';
 import { emptyDetails } from '../space-tools/space-tool';
 import type { AiStreamOptions } from './ai.service';
@@ -123,5 +126,16 @@ describe('AiAssistantService', () => {
     };
     expect(assistant.data.content).toBe('Done');
     expect(assistant.data.actions.create).toHaveLength(10);
+  });
+});
+
+describe('assistantInstructions', () => {
+  it("follows the language of the user's message, falling back to their locale", () => {
+    const text = assistantInstructions({}, 'Europe/Kyiv', 'Ukrainian');
+    expect(text).toContain(
+      "reply in the language of the user's latest message (if unclear, in Ukrainian)",
+    );
+    // Notes land in the transaction list, so they follow it too.
+    expect(text).toContain('Write notes you pass to tools');
   });
 });

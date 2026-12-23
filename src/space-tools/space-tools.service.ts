@@ -40,7 +40,13 @@ const icon = z
   .max(50)
   .optional()
   .describe('One emoji, e.g. 🛒; omit for the default');
-const note = z.string().max(500).optional();
+const note = z
+  .string()
+  .max(500)
+  .optional()
+  .describe(
+    "Short comment shown in the transaction list, in the user's language",
+  );
 
 const overviewInput = z.object({});
 const createCategoryInput = z.object({
