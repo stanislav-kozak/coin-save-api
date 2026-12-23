@@ -65,6 +65,14 @@ const setLimitInput = z.object({
     .nullable()
     .describe('In the category limitCurrency; null removes the limit'),
 });
+const archiveCategoryInput = z.object({
+  categoryId: id,
+  archived: z
+    .boolean()
+    .default(true)
+    .describe('true hides it from new transactions; false restores it'),
+});
+const deleteCategoryInput = z.object({ categoryId: id });
 const createWalletInput = z.object({
   name: z.string().min(1).max(100),
   currency,
@@ -141,7 +149,8 @@ export class SpaceToolsService {
         description:
           'The space: primary currency, country, member count, today in ' +
           'the user time zone, active wallets with balances, categories ' +
-          'with monthly limits, and active recurring payments. Call it to ' +
+          'with monthly limits, archived categories, and active recurring ' +
+          'payments. Call it to ' +
           'find ids before changing anything.',
         input: overviewInput,
         access: 'read',
@@ -167,6 +176,33 @@ export class SpaceToolsService {
         input: setLimitInput,
         access: 'write',
         run: (ctx, input) => this.setLimit(ctx, setLimitInput.parse(input)),
+      },
+      {
+        name: 'set_category_archived',
+        title: 'Archive or restore a category',
+        description:
+          'Archives a category (hidden from new transactions and the ' +
+          'budget; its transactions keep it, it can be restored) or ' +
+          'restores an archived one. Prefer it to deleting a category ' +
+          'that has transactions.',
+        input: archiveCategoryInput,
+        access: 'write',
+        run: (ctx, input) =>
+          this.setArchived(ctx, archiveCategoryInput.parse(input)),
+      },
+      {
+        name: 'delete_category',
+        title: 'Delete a category',
+        description:
+          'Deletes a category for good. Its transactions and recurring ' +
+          'payments stay but lose their category. Only when the user asks ' +
+          'to delete; otherwise archive.',
+        input: deleteCategoryInput,
+        access: 'confirm',
+        preview: (ctx, input) =>
+          this.previewDelete(ctx, deleteCategoryInput.parse(input)),
+        run: (ctx, input) =>
+          this.deleteCategory(ctx, deleteCategoryInput.parse(input)),
       },
       {
         name: 'create_wallet',
@@ -228,9 +264,10 @@ export class SpaceToolsService {
       this.space(ctx.spaceId),
       this.prisma.membership.count({ where: { spaceId: ctx.spaceId } }),
       this.wallets.listWallets(ctx.spaceId, false),
-      this.categories.listCategories(ctx.spaceId, false),
+      this.categories.listCategories(ctx.spaceId, true),
       this.recurring.listRecurringTransactions(ctx.spaceId, false),
     ]);
+    const active = categories.filter((c) => !c.archived);
     const walletNames = new Map(wallets.map((w) => [w.id, w.name]));
     const categoryNames = new Map(categories.map((c) => [c.id, c.name]));
     return {
@@ -248,12 +285,15 @@ export class SpaceToolsService {
           currency: w.currency,
           balance: w.balance.toString(),
         })),
-        categories: categories.map((c) => ({
+        categories: active.map((c) => ({
           id: c.id,
           name: c.name,
           limitCurrency: c.currency ?? space.primaryCurrency,
           monthlyLimit: c.monthlyLimit?.toString() ?? null,
         })),
+        archivedCategories: categories
+          .filter((c) => c.archived)
+          .map((c) => ({ id: c.id, name: c.name })),
         recurring: recurring.map((r) => ({
           id: r.id,
           name: r.name,
@@ -353,6 +393,79 @@ export class SpaceToolsService {
           currency: limitCurrency,
         },
       },
+    };
+  }
+
+  private async setArchived(
+    ctx: SpaceToolContext,
+    input: z.infer<typeof archiveCategoryInput>,
+  ): Promise<SpaceToolOutcome> {
+    const category = input.archived
+      ? await this.categories.archiveCategory(ctx.spaceId, input.categoryId)
+      : await this.categories.unarchiveCategory(ctx.spaceId, input.categoryId);
+    this.events.emitToSpace(ctx.spaceId, 'category.changed', ctx.userId);
+    return {
+      result: {
+        category: {
+          id: category.id,
+          name: category.name,
+          archived: category.archived,
+        },
+      },
+      record: {
+        type: input.archived
+          ? AiActionType.ARCHIVE_CATEGORY
+          : AiActionType.UNARCHIVE_CATEGORY,
+        walletId: null,
+        categoryId: category.id,
+        details: { ...emptyDetails(), categoryName: category.name },
+      },
+    };
+  }
+
+  private async previewDelete(
+    ctx: SpaceToolContext,
+    input: z.infer<typeof deleteCategoryInput>,
+  ): Promise<SpaceActionRecord> {
+    const category = await this.findCategory(ctx.spaceId, input.categoryId);
+    const [transactionCount, recurringCount] = await Promise.all([
+      this.prisma.expense.count({ where: { categoryId: category.id } }),
+      this.prisma.recurringTransaction.count({
+        where: { categoryId: category.id },
+      }),
+    ]);
+    return {
+      type: AiActionType.DELETE_CATEGORY,
+      walletId: null,
+      categoryId: category.id,
+      details: {
+        ...emptyDetails(),
+        categoryName: category.name,
+        transactionCount,
+        recurringCount,
+      },
+    };
+  }
+
+  private async deleteCategory(
+    ctx: SpaceToolContext,
+    input: z.infer<typeof deleteCategoryInput>,
+  ): Promise<SpaceToolOutcome> {
+    // Counted just before it goes, for the card.
+    const record = await this.previewDelete(ctx, input);
+    await this.categories.deleteCategory(ctx.spaceId, input.categoryId);
+    this.events.emitToSpace(ctx.spaceId, 'category.changed', ctx.userId);
+    return {
+      result: {
+        deleted: {
+          categoryId: input.categoryId,
+          name: record.details.categoryName,
+          uncategorizedTransactions: record.details.transactionCount,
+          uncategorizedRecurring: record.details.recurringCount,
+        },
+      },
+      // The row is gone: nothing to link to.
+      record: { ...record, categoryId: null },
     };
   }
 

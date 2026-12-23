@@ -46,8 +46,9 @@ export class AiAssistantMessageRequestDto {
 
 /**
  * A change the assistant made (status APPLIED: CREATE_CATEGORY,
- * CREATE_WALLET, CREATE_RECURRING, SET_LIMIT) or proposes (PENDING until
- * applied: SET_BALANCE, ADD_INCOME). Fields that don't apply are null.
+ * CREATE_WALLET, CREATE_RECURRING, SET_LIMIT, ARCHIVE_CATEGORY,
+ * UNARCHIVE_CATEGORY) or proposes (PENDING until applied: SET_BALANCE,
+ * ADD_INCOME, DELETE_CATEGORY). Fields that don't apply are null.
  */
 export class AiAssistantActionDto {
   @ApiProperty()
@@ -132,6 +133,22 @@ export class AiAssistantActionDto {
     description: 'CREATE_RECURRING: expense or income; ADD_INCOME: INCOME',
   })
   transactionType!: 'EXPENSE' | 'INCOME' | null;
+
+  @ApiProperty({
+    type: 'integer',
+    nullable: true,
+    description:
+      'DELETE_CATEGORY: transactions left without a category (counted at ' +
+      'proposal, recounted when applied)',
+  })
+  transactionCount!: number | null;
+
+  @ApiProperty({
+    type: 'integer',
+    nullable: true,
+    description: 'DELETE_CATEGORY: recurring payments left without a category',
+  })
+  recurringCount!: number | null;
 
   @ApiDateTimeProperty({ nullable: true })
   appliedAt!: string | null;

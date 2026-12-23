@@ -413,6 +413,9 @@ enum AiActionType {
   CREATE_RECURRING // assistant: done
   SET_BALANCE // assistant: proposed, applied by the user
   ADD_INCOME // assistant: proposed, applied by the user
+  ARCHIVE_CATEGORY // assistant: done
+  UNARCHIVE_CATEGORY // assistant: done
+  DELETE_CATEGORY // assistant: proposed, applied by the user
 }
 
 enum AiActionStatus {

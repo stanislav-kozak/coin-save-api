@@ -179,7 +179,9 @@ describe('MCP server (integration)', () => {
       'create_category',
       'create_recurring_payment',
       'create_wallet',
+      'delete_category',
       'get_space_overview',
+      'set_category_archived',
       'set_category_limit',
       'set_wallet_balance',
     ]);
@@ -190,6 +192,7 @@ describe('MCP server (integration)', () => {
       idempotentHint: true,
     });
     expect(tools.create_category).toMatchObject({ destructiveHint: false });
+    expect(tools.delete_category).toMatchObject({ destructiveHint: true });
 
     const created = rpcResult(
       await rpc({
@@ -225,7 +228,7 @@ describe('MCP server (integration)', () => {
     );
     try {
       const { tools } = await client.listTools();
-      expect(tools).toHaveLength(7);
+      expect(tools).toHaveLength(9);
 
       const overview = await client.callTool({
         name: 'get_space_overview',

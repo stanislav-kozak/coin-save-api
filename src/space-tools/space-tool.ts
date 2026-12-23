@@ -35,6 +35,9 @@ export interface SpaceActionDetails {
   date: string | null;
   dayOfMonth: number | null;
   transactionType: 'EXPENSE' | 'INCOME' | null;
+  // DELETE_CATEGORY: transactions and recurring payments left uncategorized.
+  transactionCount: number | null;
+  recurringCount: number | null;
 }
 
 export interface SpaceActionRecord {
@@ -73,6 +76,8 @@ export function emptyDetails(): SpaceActionDetails {
     date: null,
     dayOfMonth: null,
     transactionType: null,
+    transactionCount: null,
+    recurringCount: null,
   };
 }
 

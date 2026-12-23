@@ -330,6 +330,123 @@ describe('AI assistant (integration)', () => {
     await agent.delete(`${base}/${conversationId}`).expect(404);
   });
 
+  it('archives and restores at once, deletes a category only on confirm', async () => {
+    const agent = await signUp('categories@example.com');
+    const space = await agent
+      .post('/api/spaces')
+      .send({ name: 'Home', locale: 'en' })
+      .expect(201);
+    const spaceId = space.body.id as string;
+    const currency = space.body.primaryCurrency as string;
+    await agent
+      .put('/api/ai/providers/OPENAI/key')
+      .send({ apiKey: 'sk-test-key-WXYZ' })
+      .expect(200);
+    const wallet = await agent
+      .post(`/api/spaces/${spaceId}/wallets`)
+      .send({ name: 'Card', currency, initialBalance: 100 })
+      .expect(201);
+    const make = async (name: string) =>
+      (
+        await agent
+          .post(`/api/spaces/${spaceId}/categories`)
+          .send({ name })
+          .expect(201)
+      ).body.id as string;
+    const oldId = await make('Old');
+    const goneId = await make('Gone');
+    await agent
+      .post(`/api/spaces/${spaceId}/expenses`)
+      .send({
+        walletId: wallet.body.id as string,
+        categoryId: goneId,
+        type: 'EXPENSE',
+        amount: 20,
+        occurredAt: new Date().toISOString(),
+      })
+      .expect(201);
+    const base = `/api/spaces/${spaceId}/ai/assistant/conversations`;
+
+    nextModel = mockModelStreaming([
+      {
+        toolCalls: [
+          { name: 'set_category_archived', input: { categoryId: oldId } },
+          { name: 'delete_category', input: { categoryId: goneId } },
+        ],
+      },
+      { text: ['Archived Old; confirm deleting Gone.'] },
+    ]);
+    const events = await readEvents(
+      agent.post(base).send({ content: 'Archive Old and delete Gone' }),
+    );
+    const actions = events
+      .filter((e) => e.event === 'action')
+      .map((e) => e.data);
+    const byType = Object.fromEntries(actions.map((a) => [a.type, a]));
+    expect(byType.ARCHIVE_CATEGORY).toMatchObject({
+      status: 'APPLIED',
+      categoryId: oldId,
+      categoryName: 'Old',
+    });
+    expect(byType.DELETE_CATEGORY).toMatchObject({
+      status: 'PENDING',
+      categoryId: goneId,
+      categoryName: 'Gone',
+      transactionCount: 1,
+      recurringCount: 0,
+    });
+    expect(
+      (await prisma.category.findUniqueOrThrow({ where: { id: oldId } }))
+        .archived,
+    ).toBe(true);
+    // Proposed only: still there.
+    expect(await prisma.category.count({ where: { id: goneId } })).toBe(1);
+
+    const conversationId = events[0].data.conversationId as string;
+    const applied = await agent
+      .post(
+        `${base}/${conversationId}/actions/${byType.DELETE_CATEGORY.id as string}/apply`,
+      )
+      .expect(200);
+    expect(applied.body).toMatchObject({
+      status: 'APPLIED',
+      categoryId: null,
+      categoryName: 'Gone',
+      transactionCount: 1,
+    });
+    expect(await prisma.category.count({ where: { id: goneId } })).toBe(0);
+    // The expense stays, uncategorized.
+    expect(await prisma.expense.count({ where: { spaceId } })).toBe(1);
+
+    // The archived one is listed apart, and can be restored.
+    nextModel = mockModelStreaming([
+      {
+        toolCalls: [
+          {
+            name: 'set_category_archived',
+            input: { categoryId: oldId, archived: false },
+          },
+        ],
+      },
+      { text: ['Restored Old.'] },
+    ]);
+    const restored = await readEvents(
+      agent
+        .post(`${base}/${conversationId}/messages`)
+        .send({ content: 'Bring Old back' }),
+    );
+    const prompt = streamPromptText(nextModel, 0);
+    expect(prompt).toMatch(/archivedCategories.{0,80}Old/);
+    expect(restored.find((e) => e.event === 'action')!.data).toMatchObject({
+      type: 'UNARCHIVE_CATEGORY',
+      status: 'APPLIED',
+    });
+    expect(
+      (await prisma.category.findUniqueOrThrow({ where: { id: oldId } }))
+        .archived,
+    ).toBe(false);
+  });
+
   it('keeps the chat when the model fails after making a change', async () => {
     const agent = await signUp('failing@example.com');
     const space = await agent

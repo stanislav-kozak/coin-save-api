@@ -87,8 +87,8 @@
   на відміну від `AiRequest`. `POST .../ai/insights` — deprecated.
   AI-асистент (`ai-assistant.*`, `/api/spaces/:id/ai/assistant/conversations`, `AiConversation.kind = ASSISTANT`):
   чат на дашборді, що змінює простір інструментами з `src/space-tools/` (спільні з майбутнім MCP).
-  Створення категорій/гаманців/регулярних платежів і ліміти — одразу (`AiAction` APPLIED);
-  `set_wallet_balance`/`add_income` — лише пропозиція (PENDING → `.../actions/:id/apply`).
+  Створення категорій/гаманців/регулярних платежів, ліміти й архівування категорій — одразу (`AiAction` APPLIED);
+  `set_wallet_balance`/`add_income`/`delete_category` — лише пропозиція (PENDING → `.../actions/:id/apply`).
   Інструмент валідує вхід DTO відповідного ендпоінту (`validateAs`) і йде через ті самі сервіси та
   realtime-події. Ollama для асистента не підтримується (`AI_PROVIDER_TOOLS_UNSUPPORTED`).
 - OAuth 2.1 (`src/oauth`) — сервер авторизації для MCP-клієнтів: issuer = `FRONTEND_URL`, ресурс
