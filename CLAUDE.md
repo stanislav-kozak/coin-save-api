@@ -87,7 +87,7 @@
   на відміну від `AiRequest`. `POST .../ai/insights` — deprecated.
   AI-асистент (`ai-assistant.*`, `/api/spaces/:id/ai/assistant/conversations`, `AiConversation.kind = ASSISTANT`):
   чат на дашборді, що змінює простір інструментами з `src/space-tools/` (спільні з майбутнім MCP).
-  Витрати (`add_expense`; категорію модель підбирає за `find_expenses` — як користувач розносив схожі), створення категорій/гаманців/регулярних платежів, ліміти, архівування категорій і назва простору — одразу (`AiAction` APPLIED);
+  Витрати (`add_expense`; категорію модель підбирає за `category_hints` — лише лічильники по категоріях, без нотаток, сум, дат і окремих транзакцій (обіцянка в privacy)), створення категорій/гаманців/регулярних платежів, ліміти, архівування категорій і назва простору — одразу (`AiAction` APPLIED);
   `set_wallet_balance`/`add_income`/`delete_category`/`set_space_currency` — лише пропозиція (PENDING → `.../actions/:id/apply`).
   Фото чеків: повідомлення асистента може бути `multipart/form-data` з до 3 зображень (`images`, JPEG/PNG/WebP/GIF за байтами,
   ≤5 МБ, у пам'яті) — фото йдуть лише в модель і не зберігаються (`AiMessage.imageCount`); `add_expense` з фото —

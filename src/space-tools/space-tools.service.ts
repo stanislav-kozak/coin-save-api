@@ -131,16 +131,13 @@ const addExpenseInput = z.object({
   date: day.optional().describe('When it was spent; default today'),
   note,
 });
-const findExpensesInput = z.object({
+const categoryHintsInput = z.object({
   text: z
     .string()
-    .min(1)
+    .trim()
+    .min(2)
     .max(100)
-    .optional()
-    .describe('Part of the note, e.g. a shop name; case-insensitive'),
-  categoryId: id.optional(),
-  type: z.enum(['EXPENSE', 'INCOME']).optional(),
-  limit: z.number().int().min(1).max(50).default(20),
+    .describe('A shop or kind of spending, e.g. "Silpo" or "coffee"'),
 });
 type EntryInput = z.infer<typeof addIncomeInput>;
 type EntryKind = 'EXPENSE' | 'INCOME';
@@ -313,8 +310,8 @@ export class SpaceToolsService {
         description:
           'Records money spent from a wallet, today or on a past day, in a ' +
           'category of the space. Pick the category the user would: use ' +
-          'find_expenses to see how similar spending (same shop or kind) ' +
-          'was categorized before.',
+          'category_hints to see where similar spending (same shop or ' +
+          'kind) went before.',
         input: addExpenseInput,
         access: 'write',
         preview: (ctx, input) =>
@@ -323,17 +320,17 @@ export class SpaceToolsService {
           this.addEntry(ctx, addExpenseInput.parse(input), 'EXPENSE'),
       },
       {
-        name: 'find_expenses',
-        title: 'Find past expenses',
+        name: 'category_hints',
+        title: 'Where similar spending went',
         description:
-          'Past expenses and income of the space, newest first: date, ' +
-          'amount, wallet, category, note. Filter by text in the note, ' +
-          'category or type. Use it to learn which category the user puts ' +
-          'similar spending in.',
-        input: findExpensesInput,
+          'How often expenses whose note mentions the text (a shop or ' +
+          'kind) were put in each category, most used first. Counts only: ' +
+          'it never returns single transactions, notes, amounts or dates. ' +
+          'Use it to pick the category the user would.',
+        input: categoryHintsInput,
         access: 'read',
         run: (ctx, input) =>
-          this.findExpenses(ctx, findExpensesInput.parse(input)),
+          this.categoryHints(ctx, categoryHintsInput.parse(input)),
       },
     ];
   }
@@ -852,44 +849,45 @@ export class SpaceToolsService {
     return { dto, date };
   }
 
-  private async findExpenses(
+  /**
+   * Category counts for expenses whose note contains the text. Only
+   * aggregates leave the database: privacy copy promises the model never
+   * sees notes or single transactions.
+   */
+  private async categoryHints(
     ctx: SpaceToolContext,
-    input: z.infer<typeof findExpensesInput>,
+    input: z.infer<typeof categoryHintsInput>,
   ): Promise<SpaceToolOutcome> {
-    const rows = await this.prisma.expense.findMany({
+    const groups = await this.prisma.expense.groupBy({
+      by: ['categoryId'],
       where: {
         spaceId: ctx.spaceId,
-        type: input.type ? input.type : { in: ['EXPENSE', 'INCOME'] },
-        ...(input.categoryId ? { categoryId: input.categoryId } : {}),
-        ...(input.text
-          ? { note: { contains: input.text, mode: 'insensitive' as const } }
-          : {}),
+        type: 'EXPENSE',
+        note: { contains: input.text, mode: 'insensitive' },
       },
-      orderBy: { occurredAt: 'desc' },
-      take: input.limit,
-      select: {
-        type: true,
-        amount: true,
-        walletCurrency: true,
-        occurredAt: true,
-        note: true,
-        wallet: { select: { name: true } },
-        category: { select: { name: true } },
-      },
+      _count: { _all: true },
     });
-    return {
-      result: {
-        expenses: rows.map((r) => ({
-          date: toZonedDate(r.occurredAt, ctx.timeZone),
-          type: r.type,
-          amount: r.amount.toString(),
-          currency: r.walletCurrency,
-          wallet: r.wallet.name,
-          category: r.category?.name ?? null,
-          note: r.note,
-        })),
-      },
-    };
+    const ids = groups.flatMap((g) => (g.categoryId ? [g.categoryId] : []));
+    const names = new Map(
+      (
+        await this.prisma.category.findMany({
+          where: { id: { in: ids }, spaceId: ctx.spaceId },
+          select: { id: true, name: true, archived: true },
+        })
+      ).map((c) => [c.id, c]),
+    );
+    const categories = groups
+      .map((g) => {
+        const category = g.categoryId ? names.get(g.categoryId) : undefined;
+        return {
+          categoryId: category?.id ?? null,
+          category: category?.name ?? null,
+          archived: category?.archived ?? false,
+          count: g._count._all,
+        };
+      })
+      .sort((x, y) => y.count - x.count);
+    return { result: { text: input.text, categories } };
   }
 
   private async role(ctx: SpaceToolContext): Promise<Role> {

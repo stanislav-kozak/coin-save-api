@@ -177,11 +177,11 @@ describe('MCP server (integration)', () => {
     expect(Object.keys(tools).sort()).toEqual([
       'add_expense',
       'add_income',
+      'category_hints',
       'create_category',
       'create_recurring_payment',
       'create_wallet',
       'delete_category',
-      'find_expenses',
       'get_space_overview',
       'rename_space',
       'set_category_archived',
@@ -257,21 +257,24 @@ describe('MCP server (integration)', () => {
         .expect(200);
       expect(Number(card.body.balance)).toBe(250);
 
-      // An expense is recorded at once and found again by its note.
+      // An expense is recorded at once; hints then count it by its note,
+      // without giving the note, amount or date back.
       const spent = await client.callTool({
         name: 'add_expense',
         arguments: { walletId, amount: 42.5, note: 'Silpo groceries' },
       });
       expect(spent.isError).toBeFalsy();
-      const found = await client.callTool({
-        name: 'find_expenses',
+      const hints = await client.callTool({
+        name: 'category_hints',
         arguments: { text: 'silpo' },
       });
-      expect(found.structuredContent).toMatchObject({
-        expenses: [
-          { type: 'EXPENSE', amount: '42.5', note: 'Silpo groceries' },
+      expect(hints.structuredContent).toEqual({
+        text: 'silpo',
+        categories: [
+          { categoryId: null, category: null, archived: false, count: 1 },
         ],
       });
+      expect(JSON.stringify(hints.content)).not.toMatch(/42\.5|groceries/);
 
       const missing = await client.callTool({
         name: 'add_income',
