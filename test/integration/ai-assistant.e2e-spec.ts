@@ -626,7 +626,7 @@ describe('AI assistant (integration)', () => {
     expect(Number(card.body.balance)).toBe(220);
   });
 
-  it('reads a receipt photo into expense cards per category, confirmed by the user', async () => {
+  it('reads a receipt photo into one expense card for its total, confirmed by the user', async () => {
     const agent = await signUp('receipt@example.com');
     const space = await agent
       .post('/api/spaces')
@@ -644,12 +644,9 @@ describe('AI assistant (integration)', () => {
         .send({ name: 'Card', currency, initialBalance: 1000 })
         .expect(201)
     ).body.id as string;
-    const category = (name: string) =>
-      prisma.category.findFirstOrThrow({ where: { spaceId, name } });
-    const [groceries, health] = await Promise.all([
-      category('Groceries'),
-      category('Health'),
-    ]);
+    const groceries = await prisma.category.findFirstOrThrow({
+      where: { spaceId, name: 'Groceries' },
+    });
     const base = `/api/spaces/${spaceId}/ai/assistant/conversations`;
     // A PNG header is enough: the bytes decide the type, not the name.
     const png = Buffer.from([
@@ -665,6 +662,7 @@ describe('AI assistant (integration)', () => {
     const nothing = await agent.post(base).field('content', ' ').expect(400);
     expect(nothing.body.code).toBe('VALIDATION_ERROR');
 
+    // One receipt, one card: the printed total, one category, no prices.
     nextModel = mockModelStreaming([
       {
         toolCalls: [
@@ -672,56 +670,40 @@ describe('AI assistant (integration)', () => {
             name: 'add_expense',
             input: {
               walletId,
-              amount: 420,
-              categoryId: groceries.id,
-              note: 'Silpo: milk, bread',
-            },
-          },
-          {
-            name: 'add_expense',
-            input: {
-              walletId,
-              amount: 180,
-              categoryId: health.id,
-              note: 'Silpo: vitamins',
+              amount: 621.6,
+              category: 'Groceries',
+              note: 'Silpo: milk, bread, cheese, dish soap',
             },
           },
         ],
       },
-      { text: ['Two expenses from the receipt await confirmation.'] },
+      { text: ['One expense of 621.60 in Groceries awaits confirmation.'] },
     ]);
     const events = await readEvents(
       agent.post(base).field('tz', 'UTC').attach('images', png, 'receipt.png'),
     );
     const prompt = streamPromptText(nextModel, 0);
     expect(prompt).toContain('image/png');
-    expect(prompt).toContain('attached photos');
-    // Tools of one step run concurrently: order by amount.
+    expect(prompt).toContain('exactly ONE add_expense call');
     const actions = events
       .filter((e) => e.event === 'action')
-      .map((e) => e.data)
-      .sort((x, y) => Number(y.amount) - Number(x.amount));
+      .map((e) => e.data);
     expect(actions).toEqual([
       expect.objectContaining({
         type: 'ADD_EXPENSE',
         status: 'PENDING',
         categoryName: 'Groceries',
-        amount: '420',
-        note: 'Silpo: milk, bread',
-      }),
-      expect.objectContaining({
-        type: 'ADD_EXPENSE',
-        status: 'PENDING',
-        categoryName: 'Health',
-        amount: '180',
+        amount: '621.6',
+        note: 'Silpo: milk, bread, cheese, dish soap',
+        expenseId: null,
       }),
     ]);
     // Proposed only.
     expect(await prisma.expense.count({ where: { spaceId } })).toBe(0);
 
-    // The model's reply sees what each card says.
+    // The model's reply sees what the card says.
     expect(streamPromptText(nextModel, 1)).toMatch(
-      /card.{0,80}category.{0,6}Health/,
+      /card.{0,80}category.{0,6}Groceries/,
     );
 
     const conversationId = events[0].data.conversationId as string;
@@ -733,7 +715,6 @@ describe('AI assistant (integration)', () => {
     const rows = await prisma.expense.findMany({ where: { spaceId } });
     expect(rows).toHaveLength(1);
     expect(applied.body.expenseId).toBe(rows[0].id);
-    expect(actions[1].expenseId).toBeNull();
     // Deleting the expense unlinks the card.
     await agent
       .delete(`/api/spaces/${spaceId}/expenses/${rows[0].id}`)
@@ -747,8 +728,9 @@ describe('AI assistant (integration)', () => {
     expect(rows[0]).toMatchObject({
       type: 'EXPENSE',
       categoryId: groceries.id,
-      note: 'Silpo: milk, bread',
+      note: 'Silpo: milk, bread, cheese, dish soap',
     });
+    expect(rows[0].amount.toString()).toBe('621.6');
 
     // The photo is not kept: only how many there were.
     const detail = await agent.get(`${base}/${conversationId}`).expect(200);
