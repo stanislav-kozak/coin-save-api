@@ -879,18 +879,20 @@ export class SpaceToolsService {
     input: { categoryId?: string; category?: string },
   ): Promise<string | undefined> {
     if (!input.category) return input.categoryId;
-    const byName = await this.prisma.category.findFirst({
-      where: {
-        spaceId: ctx.spaceId,
-        name: { equals: input.category.trim(), mode: 'insensitive' },
-      },
-      select: { id: true },
+    const wanted = input.category.trim().toLowerCase();
+    const active = await this.prisma.category.findMany({
+      where: { spaceId: ctx.spaceId, archived: false },
+      select: { id: true, name: true },
     });
+    const byName = active.find((c) => c.name.toLowerCase() === wanted);
     if (!byName) {
+      // The names it can use, so the model retries instead of giving up.
       throw new AppException(
         ERROR_CODES.CATEGORY_NOT_FOUND,
         HttpStatus.NOT_FOUND,
-        `No category named "${input.category}" in this space`,
+        `No category named "${input.category}". Use one of: ` +
+          `${active.map((c) => c.name).join(', ')}; or omit category ` +
+          'to record it uncategorized',
       );
     }
     if (input.categoryId && input.categoryId !== byName.id) {

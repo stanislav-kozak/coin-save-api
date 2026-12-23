@@ -140,10 +140,22 @@ export class AiService {
         // handler would log provider messages, which can echo the key.
         onError: () => undefined,
       });
+      // Text of a step after tool calls continues the answer: keep it
+      // apart from the text before, or sentences run together.
+      let newStep = false;
       for await (const part of result.fullStream) {
-        if (part.type === 'text-delta') {
-          text += part.text;
-          options.onText(part.text);
+        if (part.type === 'start-step') {
+          newStep = true;
+        } else if (part.type === 'text-delta') {
+          let delta = part.text;
+          if (newStep && delta) {
+            if (text && !/\s$/.test(text) && !/^\s/.test(delta)) {
+              delta = `\n\n${delta}`;
+            }
+            newStep = false;
+          }
+          text += delta;
+          options.onText(delta);
         } else if (part.type === 'error') {
           throw part.error;
         } else if (part.type === 'tool-error') {
