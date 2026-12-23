@@ -73,7 +73,9 @@ echo "==> Waiting for deploy lock"
 flock -w 600 9
 
 echo "==> Updating compose/Caddy config from git"
-git pull --ff-only origin main
+# origin/main, not FETCH_HEAD: another repo's CI may fetch here meanwhile.
+git fetch origin main
+git merge --ff-only origin/main
 
 echo "==> Checking free disk space"
 if [ "$(free_mb)" -lt "$MIN_FREE_MB" ]; then
