@@ -447,6 +447,64 @@ describe('AI assistant (integration)', () => {
     ).toBe(false);
   });
 
+  it('renames the space at once and changes its currency only on confirm', async () => {
+    const agent = await signUp('space-settings@example.com');
+    const space = await agent
+      .post('/api/spaces')
+      .send({ name: 'Home', locale: 'en' })
+      .expect(201);
+    const spaceId = space.body.id as string;
+    const currency = space.body.primaryCurrency as string;
+    const target = currency === 'PLN' ? 'CZK' : 'PLN';
+    await agent
+      .put('/api/ai/providers/OPENAI/key')
+      .send({ apiKey: 'sk-test-key-WXYZ' })
+      .expect(200);
+    const base = `/api/spaces/${spaceId}/ai/assistant/conversations`;
+
+    nextModel = mockModelStreaming([
+      {
+        toolCalls: [
+          { name: 'rename_space', input: { name: 'Family' } },
+          { name: 'set_space_currency', input: { currency: target } },
+        ],
+      },
+      { text: ['Renamed; confirm the currency.'] },
+    ]);
+    const events = await readEvents(
+      agent.post(base).send({ content: `Call it Family, switch to ${target}` }),
+    );
+    expect(streamPromptText(nextModel, 0)).toContain('yourRole');
+    const actions = events
+      .filter((e) => e.event === 'action')
+      .map((e) => e.data);
+    const byType = Object.fromEntries(actions.map((a) => [a.type, a]));
+    expect(byType.RENAME_SPACE).toMatchObject({
+      status: 'APPLIED',
+      name: 'Family',
+      previousValue: 'Home',
+    });
+    expect(byType.SET_SPACE_CURRENCY).toMatchObject({
+      status: 'PENDING',
+      currency: target,
+      previousValue: currency,
+      transactionCount: 0,
+    });
+    expect(
+      (await prisma.space.findUniqueOrThrow({ where: { id: spaceId } }))
+        .primaryCurrency,
+    ).toBe(currency);
+
+    await agent
+      .post(
+        `${base}/${events[0].data.conversationId as string}/actions/${byType.SET_SPACE_CURRENCY.id as string}/apply`,
+      )
+      .expect(200);
+    expect(
+      await prisma.space.findUniqueOrThrow({ where: { id: spaceId } }),
+    ).toMatchObject({ name: 'Family', primaryCurrency: target });
+  });
+
   it('keeps the chat when the model fails after making a change', async () => {
     const agent = await signUp('failing@example.com');
     const space = await agent

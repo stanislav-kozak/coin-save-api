@@ -38,6 +38,8 @@ export interface SpaceActionDetails {
   // DELETE_CATEGORY: transactions and recurring payments left uncategorized.
   transactionCount: number | null;
   recurringCount: number | null;
+  // RENAME_SPACE: the name before; SET_SPACE_CURRENCY: the currency before.
+  previousValue: string | null;
 }
 
 export interface SpaceActionRecord {
@@ -78,6 +80,7 @@ export function emptyDetails(): SpaceActionDetails {
     transactionType: null,
     transactionCount: null,
     recurringCount: null,
+    previousValue: null,
   };
 }
 
