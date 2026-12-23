@@ -131,9 +131,11 @@ export class McpService implements OnModuleDestroy {
 }
 
 function annotations(tool: SpaceTool) {
-  const idempotent = ['set_category_limit', 'set_wallet_balance'].includes(
-    tool.name,
-  );
+  const idempotent = [
+    'set_category_limit',
+    'set_category_archived',
+    'set_wallet_balance',
+  ].includes(tool.name);
   return {
     title: tool.title,
     readOnlyHint: tool.access === 'read',
