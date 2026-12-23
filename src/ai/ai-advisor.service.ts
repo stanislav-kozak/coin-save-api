@@ -572,6 +572,7 @@ function toActionRow(action: ProposedAction, messageId: string): ActionRow {
     messageId,
     type: action.type,
     walletId: null,
+    expenseId: null,
     categoryId: category.id,
     categoryName: category.name,
     reason: action.reason,

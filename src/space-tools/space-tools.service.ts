@@ -119,15 +119,33 @@ const addIncomeInput = z.object({
   walletId: id,
   amount: amount.describe('In the wallet currency'),
   categoryId: id.optional(),
+  category: z
+    .string()
+    .min(1)
+    .max(100)
+    .optional()
+    .describe(
+      'Category name exactly as in the space data (preferred to ' +
+        'categoryId); omit when no category fits',
+    ),
+
   date: day.optional().describe('When it was received; default today'),
   note,
 });
 const addExpenseInput = z.object({
   walletId: id,
   amount: amount.describe('In the wallet currency'),
-  categoryId: id
+  categoryId: id.optional(),
+  category: z
+    .string()
+    .min(1)
+    .max(100)
     .optional()
-    .describe('Best fitting category of the space; omit if none fits'),
+    .describe(
+      'Category name exactly as in the space data (preferred to ' +
+        'categoryId); omit when no category fits',
+    ),
+
   date: day.optional().describe('When it was spent; default today'),
   note,
 });
@@ -140,6 +158,7 @@ const categoryHintsInput = z.object({
     .describe('A shop or kind of spending, e.g. "Silpo" or "coffee"'),
 });
 type EntryInput = z.infer<typeof addIncomeInput>;
+
 type EntryKind = 'EXPENSE' | 'INCOME';
 
 type WalletRow = {
@@ -803,6 +822,7 @@ export class SpaceToolsService {
     );
     this.events.emitToSpace(ctx.spaceId, 'expense.changed', ctx.userId);
     return {
+      record: { ...record, expenseId: entry.id },
       result: {
         [type === 'INCOME' ? 'income' : 'expense']: {
           id: entry.id,
@@ -813,7 +833,6 @@ export class SpaceToolsService {
           date: record.details.date,
         },
       },
-      record,
     };
   }
 
@@ -838,15 +857,48 @@ export class SpaceToolsService {
         : new Date(
             startOfZonedDay(date, ctx.timeZone).getTime() + 12 * 3_600_000,
           );
+    const categoryId = await this.resolveCategory(ctx, input);
     const dto = await validateAs(CreateExpenseDto, {
       walletId: input.walletId,
-      categoryId: input.categoryId,
+      categoryId,
       type,
       amount: money(input.amount),
       occurredAt: occurredAt.toISOString(),
       note: input.note,
     });
     return { dto, date };
+  }
+
+  /**
+   * A category given by name (what models get right) or id (what they
+   * mix up); both given must agree, so a mixed-up id is caught instead of
+   * landing in an unrelated category.
+   */
+  private async resolveCategory(
+    ctx: SpaceToolContext,
+    input: { categoryId?: string; category?: string },
+  ): Promise<string | undefined> {
+    if (!input.category) return input.categoryId;
+    const byName = await this.prisma.category.findFirst({
+      where: {
+        spaceId: ctx.spaceId,
+        name: { equals: input.category.trim(), mode: 'insensitive' },
+      },
+      select: { id: true },
+    });
+    if (!byName) {
+      throw new AppException(
+        ERROR_CODES.CATEGORY_NOT_FOUND,
+        HttpStatus.NOT_FOUND,
+        `No category named "${input.category}" in this space`,
+      );
+    }
+    if (input.categoryId && input.categoryId !== byName.id) {
+      throw new BadRequestException(
+        `categoryId is not the category "${input.category}"; pass one of them`,
+      );
+    }
+    return byName.id;
   }
 
   /**

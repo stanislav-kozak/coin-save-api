@@ -48,6 +48,8 @@ export interface SpaceActionRecord {
   type: AiActionType;
   walletId: string | null;
   categoryId: string | null;
+  // The transaction a change recorded (ADD_EXPENSE, ADD_INCOME).
+  expenseId?: string | null;
   details: SpaceActionDetails;
 }
 
