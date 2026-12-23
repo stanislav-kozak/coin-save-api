@@ -1,5 +1,5 @@
-import { HttpStatus, Injectable } from '@nestjs/common';
-import { AiActionType, RecurringFrequency } from '@prisma/client';
+import { BadRequestException, HttpStatus, Injectable } from '@nestjs/common';
+import { AiActionType, RecurringFrequency, Role } from '@prisma/client';
 import { z } from 'zod';
 import { PrismaService } from '../prisma/prisma.service';
 import { AppException } from '../common/exceptions/app.exception';
@@ -16,6 +16,8 @@ import { AdjustBalanceDto } from '../wallets/dto/adjust-balance.dto';
 import { RecurringService } from '../recurring/recurring.service';
 import { CreateRecurringTransactionDto } from '../recurring/dto/create-recurring-transaction.dto';
 import { ExpensesService } from '../expenses/expenses.service';
+import { SpacesService } from '../spaces/spaces.service';
+import { UpdateSpaceDto } from '../spaces/dto/update-space.dto';
 import { CreateExpenseDto } from '../expenses/dto/create-expense.dto';
 import {
   emptyDetails,
@@ -49,6 +51,10 @@ const note = z
   );
 
 const overviewInput = z.object({});
+const renameSpaceInput = z.object({ name: z.string().min(1).max(100) });
+const spaceCurrencyInput = z.object({
+  currency: currency.describe('The new primary currency of the space'),
+});
 const createCategoryInput = z.object({
   name: z.string().min(1).max(100),
   monthlyLimit: amount
@@ -141,6 +147,7 @@ export class SpaceToolsService {
     private readonly wallets: WalletsService,
     private readonly recurring: RecurringService,
     private readonly expenses: ExpensesService,
+    private readonly spaces: SpacesService,
   ) {
     this.tools = [
       {
@@ -148,13 +155,38 @@ export class SpaceToolsService {
         title: 'Space overview',
         description:
           'The space: primary currency, country, member count, today in ' +
-          'the user time zone, active wallets with balances, categories ' +
+          'the user time zone, the user role (OWNER or MEMBER), active wallets with balances, categories ' +
           'with monthly limits, archived categories, and active recurring ' +
           'payments. Call it to ' +
           'find ids before changing anything.',
         input: overviewInput,
         access: 'read',
         run: (ctx) => this.overview(ctx),
+      },
+      {
+        name: 'rename_space',
+        title: 'Rename the space',
+        description: 'Renames the space. Owner only (see yourRole).',
+        input: renameSpaceInput,
+        access: 'write',
+        run: (ctx, input) =>
+          this.renameSpace(ctx, renameSpaceInput.parse(input)),
+      },
+      {
+        name: 'set_space_currency',
+        title: 'Change the space currency',
+        description:
+          'Changes the primary currency of the space: every transaction ' +
+          'is re-converted at the rate of its own day, and limits of ' +
+          "categories that follow the space's currency at today's rate, " +
+          'rounded. Wallets keep their own currencies. Owner only (see ' +
+          'yourRole).',
+        input: spaceCurrencyInput,
+        access: 'confirm',
+        preview: (ctx, input) =>
+          this.previewCurrency(ctx, spaceCurrencyInput.parse(input)),
+        run: (ctx, input) =>
+          this.setCurrency(ctx, spaceCurrencyInput.parse(input)),
       },
       {
         name: 'create_category',
@@ -260,13 +292,15 @@ export class SpaceToolsService {
   }
 
   private async overview(ctx: SpaceToolContext): Promise<SpaceToolOutcome> {
-    const [space, members, wallets, categories, recurring] = await Promise.all([
-      this.space(ctx.spaceId),
-      this.prisma.membership.count({ where: { spaceId: ctx.spaceId } }),
-      this.wallets.listWallets(ctx.spaceId, false),
-      this.categories.listCategories(ctx.spaceId, true),
-      this.recurring.listRecurringTransactions(ctx.spaceId, false),
-    ]);
+    const [space, members, wallets, categories, recurring, role] =
+      await Promise.all([
+        this.space(ctx.spaceId),
+        this.prisma.membership.count({ where: { spaceId: ctx.spaceId } }),
+        this.wallets.listWallets(ctx.spaceId, false),
+        this.categories.listCategories(ctx.spaceId, true),
+        this.recurring.listRecurringTransactions(ctx.spaceId, false),
+        this.role(ctx),
+      ]);
     const active = categories.filter((c) => !c.archived);
     const walletNames = new Map(wallets.map((w) => [w.id, w.name]));
     const categoryNames = new Map(categories.map((c) => [c.id, c.name]));
@@ -278,6 +312,8 @@ export class SpaceToolsService {
           country: space.country,
           members,
         },
+        // Only an OWNER may rename the space or change its currency.
+        yourRole: role,
         today: toZonedDate(new Date(), ctx.timeZone),
         wallets: wallets.map((w) => ({
           id: w.id,
@@ -307,6 +343,83 @@ export class SpaceToolsService {
             : null,
         })),
       },
+    };
+  }
+
+  private async renameSpace(
+    ctx: SpaceToolContext,
+    input: z.infer<typeof renameSpaceInput>,
+  ): Promise<SpaceToolOutcome> {
+    await this.assertOwner(ctx);
+    const dto = await validateAs(UpdateSpaceDto, { name: input.name.trim() });
+    const before = await this.space(ctx.spaceId);
+    const space = await this.spaces.updateSpace(ctx.spaceId, {
+      name: dto.name,
+    });
+    this.events.emitToSpace(ctx.spaceId, 'space.changed', ctx.userId);
+    return {
+      result: { space: { name: space.name } },
+      record: {
+        type: AiActionType.RENAME_SPACE,
+        walletId: null,
+        categoryId: null,
+        details: {
+          ...emptyDetails(),
+          name: space.name,
+          previousValue: before.name,
+        },
+      },
+    };
+  }
+
+  private async previewCurrency(
+    ctx: SpaceToolContext,
+    input: z.infer<typeof spaceCurrencyInput>,
+  ): Promise<SpaceActionRecord> {
+    await this.assertOwner(ctx);
+    const dto = await validateAs(UpdateSpaceDto, {
+      primaryCurrency: input.currency,
+    });
+    const [space, transactionCount] = await Promise.all([
+      this.space(ctx.spaceId),
+      this.prisma.expense.count({ where: { spaceId: ctx.spaceId } }),
+    ]);
+    if (space.primaryCurrency === dto.primaryCurrency) {
+      throw new BadRequestException(
+        `The space currency is already ${space.primaryCurrency}`,
+      );
+    }
+    return {
+      type: AiActionType.SET_SPACE_CURRENCY,
+      walletId: null,
+      categoryId: null,
+      details: {
+        ...emptyDetails(),
+        currency: dto.primaryCurrency!,
+        previousValue: space.primaryCurrency,
+        transactionCount,
+      },
+    };
+  }
+
+  private async setCurrency(
+    ctx: SpaceToolContext,
+    input: z.infer<typeof spaceCurrencyInput>,
+  ): Promise<SpaceToolOutcome> {
+    const record = await this.previewCurrency(ctx, input);
+    const space = await this.spaces.updateSpace(ctx.spaceId, {
+      primaryCurrency: record.details.currency!,
+    });
+    // As PATCH /spaces/:id: primary amounts and limits were rewritten.
+    this.events.emitToSpace(ctx.spaceId, 'space.changed', ctx.userId);
+    this.events.emitToSpace(ctx.spaceId, 'expense.changed', ctx.userId);
+    this.events.emitToSpace(ctx.spaceId, 'category.changed', ctx.userId);
+    return {
+      result: {
+        space: { primaryCurrency: space.primaryCurrency },
+        reconvertedTransactions: record.details.transactionCount,
+      },
+      record,
     };
   }
 
@@ -684,6 +797,32 @@ export class SpaceToolsService {
       note: input.note,
     });
     return { dto, date };
+  }
+
+  private async role(ctx: SpaceToolContext): Promise<Role> {
+    const membership = await this.prisma.membership.findUnique({
+      where: { userId_spaceId: { userId: ctx.userId, spaceId: ctx.spaceId } },
+      select: { role: true },
+    });
+    if (!membership) {
+      throw new AppException(
+        ERROR_CODES.FORBIDDEN_NOT_MEMBER,
+        HttpStatus.FORBIDDEN,
+        'Not a member of this space',
+      );
+    }
+    return membership.role;
+  }
+
+  // Same rule as SpaceOwnerGuard on PATCH /spaces/:id.
+  private async assertOwner(ctx: SpaceToolContext): Promise<void> {
+    if ((await this.role(ctx)) !== Role.OWNER) {
+      throw new AppException(
+        ERROR_CODES.FORBIDDEN_NOT_OWNER,
+        HttpStatus.FORBIDDEN,
+        'Only an owner can change the space name or currency',
+      );
+    }
   }
 
   private space(spaceId: string) {

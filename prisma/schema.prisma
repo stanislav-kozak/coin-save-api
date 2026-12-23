@@ -416,6 +416,8 @@ enum AiActionType {
   ARCHIVE_CATEGORY // assistant: done
   UNARCHIVE_CATEGORY // assistant: done
   DELETE_CATEGORY // assistant: proposed, applied by the user
+  RENAME_SPACE // assistant: done (owners only)
+  SET_SPACE_CURRENCY // assistant: proposed, applied by the user (owners only)
 }
 
 enum AiActionStatus {

@@ -1,3 +1,4 @@
+import { SpacesModule } from '../spaces/spaces.module';
 import { Module } from '@nestjs/common';
 import { PrismaModule } from '../prisma/prisma.module';
 import { EventsModule } from '../events/events.module';
@@ -15,6 +16,7 @@ import { SpaceToolsService } from './space-tools.service';
     WalletsModule,
     RecurringModule,
     ExpensesModule,
+    SpacesModule,
   ],
   providers: [SpaceToolsService],
   exports: [SpaceToolsService],

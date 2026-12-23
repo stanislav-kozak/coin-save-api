@@ -181,8 +181,10 @@ describe('MCP server (integration)', () => {
       'create_wallet',
       'delete_category',
       'get_space_overview',
+      'rename_space',
       'set_category_archived',
       'set_category_limit',
+      'set_space_currency',
       'set_wallet_balance',
     ]);
     expect(tools.get_space_overview).toMatchObject({ readOnlyHint: true });
@@ -228,7 +230,7 @@ describe('MCP server (integration)', () => {
     );
     try {
       const { tools } = await client.listTools();
-      expect(tools).toHaveLength(9);
+      expect(tools).toHaveLength(11);
 
       const overview = await client.callTool({
         name: 'get_space_overview',
@@ -286,5 +288,83 @@ describe('MCP server (integration)', () => {
       .set('Authorization', `Bearer ${accessToken}`)
       .send({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
       .expect(401);
+  });
+  it('lets only an owner rename the space or change its currency', async () => {
+    const owner = await signUp('mcp-owner@example.com');
+    const member = await signUp('mcp-member@example.com');
+    const memberUser = await prisma.user.findFirstOrThrow({
+      where: { email: 'mcp-member@example.com' },
+    });
+    await prisma.membership.create({
+      data: { userId: memberUser.id, spaceId: owner.spaceId, role: 'MEMBER' },
+    });
+    const target = owner.currency === 'PLN' ? 'CZK' : 'PLN';
+
+    const connect = async (accessToken: string) => {
+      const client = new Client({ name: 'test-client', version: '1.0.0' });
+      await client.connect(
+        new StreamableHTTPClientTransport(new URL(`${baseUrl}/api/mcp`), {
+          requestInit: { headers: { Authorization: `Bearer ${accessToken}` } },
+        }),
+      );
+      return client;
+    };
+
+    const asMember = await connect(
+      (await obtainOAuthTokens(app, member.agent, owner.spaceId)).accessToken,
+    );
+    try {
+      const overview = await asMember.callTool({
+        name: 'get_space_overview',
+        arguments: {},
+      });
+      expect(overview.structuredContent).toMatchObject({ yourRole: 'MEMBER' });
+      for (const call of [
+        { name: 'rename_space', arguments: { name: 'Mine now' } },
+        { name: 'set_space_currency', arguments: { currency: target } },
+      ]) {
+        const refused = await asMember.callTool(call);
+        expect(refused.isError).toBe(true);
+        expect(JSON.stringify(refused.content)).toContain(
+          'FORBIDDEN_NOT_OWNER',
+        );
+      }
+    } finally {
+      await asMember.close();
+    }
+    expect(
+      await prisma.space.findUniqueOrThrow({ where: { id: owner.spaceId } }),
+    ).toMatchObject({ name: 'Home', primaryCurrency: owner.currency });
+
+    const asOwner = await connect(
+      (await obtainOAuthTokens(app, owner.agent, owner.spaceId)).accessToken,
+    );
+    try {
+      const renamed = await asOwner.callTool({
+        name: 'rename_space',
+        arguments: { name: 'Family budget' },
+      });
+      expect(renamed.structuredContent).toMatchObject({
+        space: { name: 'Family budget' },
+      });
+      const same = await asOwner.callTool({
+        name: 'set_space_currency',
+        arguments: { currency: owner.currency },
+      });
+      expect(same.isError).toBe(true);
+      const changed = await asOwner.callTool({
+        name: 'set_space_currency',
+        arguments: { currency: target },
+      });
+      expect(changed.structuredContent).toMatchObject({
+        space: { primaryCurrency: target },
+        reconvertedTransactions: 0,
+      });
+    } finally {
+      await asOwner.close();
+    }
+    expect(
+      await prisma.space.findUniqueOrThrow({ where: { id: owner.spaceId } }),
+    ).toMatchObject({ name: 'Family budget', primaryCurrency: target });
   });
 });
