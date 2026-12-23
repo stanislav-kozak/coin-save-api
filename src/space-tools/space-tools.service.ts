@@ -157,6 +157,28 @@ const categoryHintsInput = z.object({
     .max(100)
     .describe('A shop or kind of spending, e.g. "Silpo" or "coffee"'),
 });
+const receiptInput = z.object({
+  walletId: id.describe('The wallet named in the payment line, if any'),
+  shop: z.string().trim().min(1).max(100),
+  total: amount.describe(
+    'The TOTAL printed on the receipt, exactly as read; never a sum you made',
+  ),
+  date: day.optional().describe('The receipt date; default today'),
+  category: z
+    .string()
+    .min(1)
+    .max(100)
+    .optional()
+    .describe(
+      'One category for the whole receipt (exact name), by the shop or ' +
+        'most items; omit when none fits',
+    ),
+  items: z
+    .array(z.string().trim().min(1).max(40))
+    .max(8)
+    .optional()
+    .describe('A few main item names, without prices'),
+});
 type EntryInput = z.infer<typeof addIncomeInput>;
 
 type EntryKind = 'EXPENSE' | 'INCOME';
@@ -337,6 +359,28 @@ export class SpaceToolsService {
           this.previewEntry(ctx, addExpenseInput.parse(input), 'EXPENSE'),
         run: (ctx, input) =>
           this.addEntry(ctx, addExpenseInput.parse(input), 'EXPENSE'),
+      },
+      {
+        name: 'add_receipt',
+        title: 'Add a receipt',
+        description:
+          'Records one receipt as ONE expense for its printed TOTAL, in one ' +
+          'category. Call it once per receipt; it takes no prices, never ' +
+          'split a receipt or add up its lines.',
+        input: receiptInput,
+        access: 'confirm',
+        preview: (ctx, input) =>
+          this.previewEntry(
+            ctx,
+            receiptExpense(receiptInput.parse(input)),
+            'EXPENSE',
+          ),
+        run: (ctx, input) =>
+          this.addEntry(
+            ctx,
+            receiptExpense(receiptInput.parse(input)),
+            'EXPENSE',
+          ),
       },
       {
         name: 'category_hints',
@@ -1071,5 +1115,19 @@ function entryRecord(
       transactionType: type,
       note: note ?? null,
     },
+  };
+}
+
+// A receipt as the one expense it becomes: the printed total, no prices.
+function receiptExpense(
+  input: z.infer<typeof receiptInput>,
+): z.infer<typeof addExpenseInput> {
+  const items = input.items?.length ? `: ${input.items.join(', ')}` : '';
+  return {
+    walletId: input.walletId,
+    amount: input.total,
+    category: input.category,
+    date: input.date,
+    note: `${input.shop}${items}`.slice(0, 500),
   };
 }

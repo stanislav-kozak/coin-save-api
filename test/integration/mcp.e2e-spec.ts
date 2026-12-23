@@ -177,6 +177,7 @@ describe('MCP server (integration)', () => {
     expect(Object.keys(tools).sort()).toEqual([
       'add_expense',
       'add_income',
+      'add_receipt',
       'category_hints',
       'create_category',
       'create_recurring_payment',
@@ -232,7 +233,7 @@ describe('MCP server (integration)', () => {
     );
     try {
       const { tools } = await client.listTools();
-      expect(tools).toHaveLength(13);
+      expect(tools).toHaveLength(14);
 
       const overview = await client.callTool({
         name: 'get_space_overview',

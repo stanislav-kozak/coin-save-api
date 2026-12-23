@@ -76,12 +76,16 @@ const TOOL_OF: Partial<Record<AiActionType, string>> = {
   [AiActionType.SET_SPACE_CURRENCY]: 'set_space_currency',
   [AiActionType.ADD_EXPENSE]: 'add_expense',
 };
-// Tools that become proposals when the message carries photos: what the
-// model reads off a receipt can be wrong, so the user confirms it.
-const PROPOSED_FROM_PHOTOS = new Set(['add_expense']);
+// With photos the model gets add_receipt (one expense per receipt, the
+// printed total, no prices to add up) instead of add_expense: small
+// models split receipts and sum lines wrongly whatever the prompt says.
+const PHOTO_ONLY_TOOLS = new Set(['add_receipt']);
+const TEXT_ONLY_TOOLS = new Set(['add_expense']);
 
 interface ActionPayload {
   details: SpaceActionDetails;
+  // PENDING: the tool that applies it, when not TOOL_OF[type].
+  tool?: string;
   // PENDING only: the tool input applied on confirm.
   input?: unknown;
 }
@@ -284,7 +288,9 @@ export class AiAssistantService {
     }
 
     const payload = action.payload as unknown as ActionPayload;
-    const definition = this.spaceTools.find(TOOL_OF[action.type]!)!;
+    const definition = this.spaceTools.find(
+      payload.tool ?? TOOL_OF[action.type]!,
+    )!;
     let record: SpaceActionRecord | undefined;
     try {
       ({ record } = await definition.run(
@@ -417,7 +423,7 @@ export class AiAssistantService {
             actions.push(row);
             sink.action(toActionDto(toRow(row, messageId)));
           },
-          images.length > 0,
+          images.length,
         ),
         maxSteps: MAX_STEPS,
         maxOutputTokens: MAX_OUTPUT_TOKENS,
@@ -440,11 +446,15 @@ export class AiAssistantService {
   private tools(
     ctx: SpaceToolContext,
     onAction: (row: Prisma.AiActionCreateWithoutMessageInput) => void,
-    fromPhotos: boolean,
+    photos: number,
   ): ToolSet {
     let changes = 0;
+    let receipts = 0;
     const tools: ToolSet = {};
     for (const definition of this.spaceTools.tools) {
+      if ((photos ? TEXT_ONLY_TOOLS : PHOTO_ONLY_TOOLS).has(definition.name)) {
+        continue;
+      }
       tools[definition.name] = tool({
         description: definition.description,
         inputSchema: definition.input,
@@ -456,15 +466,26 @@ export class AiAssistantService {
             };
           }
           try {
-            const propose =
-              definition.access === 'confirm' ||
-              (fromPhotos && PROPOSED_FROM_PHOTOS.has(definition.name));
-            if (propose) {
+            if (definition.name === 'add_receipt' && ++receipts > photos) {
+              return {
+                error: 'ONE_CARD_PER_RECEIPT',
+                message: `One add_receipt per receipt photo (${photos} attached): use the printed total, do not split`,
+              };
+            }
+            if (definition.access === 'confirm') {
               const record = await definition.preview!(ctx, input);
               changes++;
               const id = randomUUID();
               onAction(
-                toCreateInput(id, record, AiActionStatus.PENDING, input),
+                toCreateInput(
+                  id,
+                  record,
+                  AiActionStatus.PENDING,
+                  input,
+                  definition.name === TOOL_OF[record.type]
+                    ? undefined
+                    : definition.name,
+                ),
               );
               // What the card says, so the reply describes the same.
               return {
@@ -520,13 +541,12 @@ export class AiAssistantService {
 
 // Added when the user's message carries photos.
 const PHOTO_RULES = [
-  'The user attached photos, usually receipts. For each receipt read the shop, the date, the total and every line with its price.',
-  '- A readable receipt must end in add_expense calls (they are only proposed: the user confirms each card), so never stop at a question about categories.',
-  '- Group the lines by the categories of the space and call add_expense once per group: category = the exact category name, amount = the sum of its lines, note = "<shop>: <items>", date = the receipt date.',
-  '- category_hints tells where the user put this shop before; when it finds nothing, choose by meaning from the categories in the space data. Lines that fit no category form one group without a category (omit category).',
-  '- The amounts must add up to the receipt total (spread discounts). Use the wallet named on the receipt or the only fitting one; only when several wallets fit and nothing tells them apart, ask, listing the lines with prices.',
-  '- In the reply, list each card with its lines and prices: the photo is not kept, so later messages can only rely on what you wrote.',
-  '- If a photo is not a receipt or is unreadable, say so and record nothing.',
+  'The user attached photos, usually receipts. For each receipt call add_receipt exactly once (only proposed: the user confirms the card). Never split a receipt.',
+  '- total = the TOTAL printed on the receipt, as read; never add up the lines. If you cannot read the total, say so and ask instead of guessing.',
+  '- walletId = the wallet of the space that matches the payment line (e.g. "Картка Mono" → a wallet named Mono); else the only fitting wallet; ask only when several fit and nothing tells them apart.',
+  '- category = one for the whole receipt, by the shop or most items (category_hints with the shop name; else by meaning from the space data); omit when nothing fits.',
+  '- date = the receipt date; items = a few main item names, without prices.',
+  '- In the reply, give the shop, the total and the category; do not list item prices. If a photo is not a receipt or is unreadable, say so and record nothing.',
 ];
 
 export function assistantInstructions(
@@ -540,7 +560,7 @@ export function assistantInstructions(
     'You are the CoinSave assistant: you set up and update the family budget space below for the user, with tools.',
     `Language: always reply in the language of the user's latest message (if unclear, in ${language}), even though these instructions and the data are in English. Write notes you pass to tools, and any names you make up, in that language too.`,
     'Done at once: add_expense, create_category, set_category_limit, set_category_archived, create_wallet, create_recurring_payment, rename_space.',
-    'Only proposed: set_wallet_balance, add_income, delete_category and set_space_currency show the user a card with a button; they are not done until the user presses it, so say they await confirmation.',
+    'Only proposed: set_wallet_balance, add_income, add_receipt, delete_category and set_space_currency show the user a card with a button; they are not done until the user presses it, so say they await confirmation.',
     'Rules:',
     '- Do what the user asks. Use ids from the data below or from tool results; never invent ids. For a category, prefer passing its exact name (category) to an id.',
     '- When you describe a change, use the category, amount and wallet in the tool result (recorded / card), not what you meant to pass.',
@@ -594,10 +614,12 @@ function toCreateInput(
   record: SpaceActionRecord,
   status: AiActionStatus,
   input?: unknown,
+  tool?: string,
 ): Prisma.AiActionCreateWithoutMessageInput {
   const payload: ActionPayload = {
     details: record.details,
     ...(status === AiActionStatus.PENDING ? { input } : {}),
+    ...(tool ? { tool } : {}),
   };
   return {
     id,
