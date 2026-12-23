@@ -103,7 +103,7 @@
   (`src/space-tools/`), і в MCP усі виконуються одразу — підтвердження питає сам клієнт (`destructiveHint` на
   баланс/дохід). Ключ AI-провайдера не потрібен, `AiRequest` не пишеться.
 - Глобально: префікс `/api`, `ValidationPipe({ whitelist, transform })`, `AppExceptionFilter`,
-  `ThrottlerGuard` (100 запитів/хв). Коди помилок — `src/common/constants/error-codes.ts`.
+  `ThrottlerGuard` (100 запитів/хв на IP клієнта: `trust proxy` = 1 хоп, Caddy — `src/common/utils/trust-proxy.ts`). Коди помилок — `src/common/constants/error-codes.ts`.
 - Валюти: frankfurter (ECB) + другий провайдер для `UAH`/`RUB` — whitelist у
   `src/common/constants/currencies.ts`. Зміна primary currency простору перераховує суми.
 - Cron (Europe/Kyiv): 01:00 генерація recurring, 02:00 оновлення курсів, 09:00 нагадування.
