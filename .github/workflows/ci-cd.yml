@@ -170,8 +170,13 @@ jobs:
           script: |
             set -e
             cd "${{ secrets.VPS_APP_DIR }}"
-            # Pull first so the newest deploy.sh is the one that runs.
-            git pull --ff-only origin main
+            # Pull first so the newest deploy.sh is the one that runs. Under
+            # deploy.sh's lock: the frontend's deploy updates this checkout
+            # too, and two concurrent pulls fail ("Cannot fast-forward to
+            # multiple branches"). Merging origin/main rather than
+            # FETCH_HEAD also survives a fetch that isn't locked.
+            flock -w 600 /tmp/coinsave-deploy.lock \
+              sh -c 'git fetch origin main && git merge --ff-only origin/main'
             # .env is managed from GitHub; keep the previous one for rollback.
             umask 077
             if [ -f .env ]; then cp .env .env.bak; fi
