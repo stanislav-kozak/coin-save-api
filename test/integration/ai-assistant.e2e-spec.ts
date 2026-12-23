@@ -235,7 +235,9 @@ describe('AI assistant (integration)', () => {
     // The model saw the space and then the tool results, errors included.
     const firstPrompt = streamPromptText(firstModel, 0);
     expect(firstPrompt).toContain(walletId);
-    expect(firstPrompt).toContain('Answer in English');
+    expect(firstPrompt).toContain(
+      "language of the user's latest message (if unclear, in English)",
+    );
     const secondPrompt = streamPromptText(firstModel, 1);
     expect(secondPrompt).toContain('CATEGORY_NOT_FOUND');
     expect(secondPrompt).toContain('INVALID_OCCURRED_AT');
