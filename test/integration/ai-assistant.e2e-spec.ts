@@ -550,9 +550,17 @@ describe('AI assistant (integration)', () => {
     const base = `/api/spaces/${spaceId}/ai/assistant/conversations`;
 
     nextModel = mockModelStreaming([
-      { toolCalls: [{ name: 'category_hints', input: { text: 'silpo' } }] },
+      {
+        text: ['Checking where Silpo went.'],
+        toolCalls: [{ name: 'category_hints', input: { text: 'silpo' } }],
+      },
       {
         toolCalls: [
+          // A name that isn't there: the error lists the ones that are.
+          {
+            name: 'add_expense',
+            input: { walletId, amount: 1, category: 'Food' },
+          },
           // By name, as models get names right.
           {
             name: 'add_expense',
@@ -588,6 +596,14 @@ describe('AI assistant (integration)', () => {
     const afterAdd = streamPromptText(nextModel, 2);
     expect(afterAdd).toMatch(/recorded.{0,80}category.{0,6}Groceries/);
     expect(afterAdd).toContain('pass one of them');
+    expect(afterAdd).toMatch(
+      /No category named .{0,4}Food.{0,40}Use one of: Groceries/,
+    );
+    // Text after tool calls is a new paragraph, not glued to the earlier one.
+    const done = events.find((e) => e.event === 'done')!.data;
+    expect(done.text).toBe(
+      'Checking where Silpo went.\n\nRecorded 250 in Groceries.',
+    );
     expect(events.filter((e) => e.event === 'action')).toHaveLength(1);
     const action = events.find((e) => e.event === 'action')!.data;
     expect(action).toMatchObject({
